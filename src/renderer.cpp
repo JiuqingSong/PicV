@@ -1,0 +1,190 @@
+#include "renderer.h"
+
+#include <algorithm>
+
+#include "theme.h"
+
+namespace picv {
+namespace {
+
+D2D1_COLOR_F ToColorF(uint32_t bgra) {
+    return {((bgra >> 16) & 0xFF) / 255.f, ((bgra >> 8) & 0xFF) / 255.f, (bgra & 0xFF) / 255.f,
+            1.f};
+}
+
+}  // namespace
+
+Microsoft::WRL::ComPtr<ID3D11Device> Renderer::CreateD3DDevice() {
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                                        D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    ComPtr<ID3D11Device> device;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels,
+                                   ARRAYSIZE(levels), D3D11_SDK_VERSION, &device, nullptr, nullptr);
+    if (FAILED(hr)) {
+        D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, ARRAYSIZE(levels),
+                          D3D11_SDK_VERSION, &device, nullptr, nullptr);
+    }
+    return device;
+}
+
+bool Renderer::Init(HWND hwnd, ComPtr<ID3D11Device> device) {
+    hwnd_ = hwnd;
+    dpi_ = GetDpiForWindow(hwnd);
+    d3d_ = std::move(device);
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) {
+        return false;
+    }
+    return CreateDevice();
+}
+
+bool Renderer::CreateDevice() {
+    if (!d3d_) d3d_ = CreateD3DDevice();
+    if (!d3d_) return false;
+
+    ComPtr<IDXGIDevice1> dxgiDevice;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> dxgiFactory;
+    if (FAILED(d3d_.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&adapter)) ||
+        FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) {
+        DiscardDevice();
+        return false;
+    }
+    dxgiDevice->SetMaximumFrameLatency(1);
+
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.Scaling = DXGI_SCALING_NONE;  // 拖动改变窗口大小时不拉伸旧画面
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    if (FAILED(dxgiFactory->CreateSwapChainForHwnd(d3d_.Get(), hwnd_, &desc, nullptr, nullptr,
+                                                   &swapChain_))) {
+        DiscardDevice();
+        return false;
+    }
+    dxgiFactory->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
+
+    if (FAILED(factory_->CreateDevice(dxgiDevice.Get(), &d2dDevice_)) ||
+        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+        DiscardDevice();
+        return false;
+    }
+    dc_->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+
+    // 2x2 的棋盘格位图，用画刷变换放大成格子，平铺填充
+    const uint32_t cells[4] = {kCheckerLight, kCheckerDark, kCheckerDark, kCheckerLight};
+    ComPtr<ID2D1Bitmap1> checkerBitmap;
+    const auto bmpProps = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(dc_->CreateBitmap(D2D1::SizeU(2, 2), cells, 8, bmpProps, &checkerBitmap)) ||
+        FAILED(dc_->CreateBitmapBrush(
+            checkerBitmap.Get(),
+            D2D1::BitmapBrushProperties1(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+                                         D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR),
+            &checker_))) {
+        DiscardDevice();
+        return false;
+    }
+    SetDpi(dpi_);
+
+    if (!CreateTarget()) {
+        DiscardDevice();
+        return false;
+    }
+    UploadImage();
+    return true;
+}
+
+void Renderer::DiscardDevice() {
+    if (dc_) dc_->SetTarget(nullptr);
+    bitmap_.Reset();
+    checker_.Reset();
+    target_.Reset();
+    dc_.Reset();
+    d2dDevice_.Reset();
+    swapChain_.Reset();
+    d3d_.Reset();
+}
+
+bool Renderer::CreateTarget() {
+    ComPtr<IDXGISurface> surface;
+    if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target_))) return false;
+    dc_->SetTarget(target_.Get());
+    return true;
+}
+
+void Renderer::Resize() {
+    if (!swapChain_) return;
+    dc_->SetTarget(nullptr);
+    target_.Reset();
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    UINT w = std::max<LONG>(1, rc.right - rc.left);
+    UINT h = std::max<LONG>(1, rc.bottom - rc.top);
+    HRESULT hr = swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr) || !CreateTarget()) DiscardDevice();
+}
+
+void Renderer::SetDpi(UINT dpi) {
+    dpi_ = dpi;
+    if (checker_) {
+        float cell = float(CheckerCellPixels(dpi));
+        checker_->SetTransform(D2D1::Matrix3x2F::Scale(cell, cell));
+    }
+}
+
+void Renderer::SetImage(const Image* image) {
+    image_ = image;
+    UploadImage();
+}
+
+void Renderer::UploadImage() {
+    bitmap_.Reset();
+    if (!dc_ || !image_ || !*image_) return;
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    dc_->CreateBitmap(D2D1::SizeU(image_->width, image_->height), image_->pixels.get(),
+                      image_->stride, props, &bitmap_);
+}
+
+void Renderer::Render(const Placement& place) {
+    if (!dc_ && !CreateDevice()) return;
+    if (!target_ && !CreateTarget()) return;
+
+    dc_->BeginDraw();
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc_->Clear(ToColorF(kBackground));
+    if (bitmap_ && place.w > 0) {
+        const D2D1_RECT_F dest = D2D1::RectF(place.x, place.y, place.x + place.w, place.y + place.h);
+        if (image_->hasAlpha) dc_->FillRectangle(dest, checker_.Get());
+        // 相对于位图的缩放比例（位图可能因超大而被预先缩小过）
+        const float scale = place.w / float(image_->width);
+        D2D1_INTERPOLATION_MODE mode;
+        if (scale >= 2.f || scale == 1.f) {
+            mode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;  // 放大时看清像素；100% 时逐像素对应
+        } else if (scale < 1.f) {
+            mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+        } else {
+            mode = D2D1_INTERPOLATION_MODE_LINEAR;
+        }
+        dc_->DrawBitmap(bitmap_.Get(), dest, 1.f, mode, nullptr, nullptr);
+    }
+    HRESULT hr = dc_->EndDraw();
+    if (SUCCEEDED(hr)) hr = swapChain_->Present(1, 0);
+    if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||
+        hr == DXGI_ERROR_DEVICE_RESET) {
+        DiscardDevice();
+        InvalidateRect(hwnd_, nullptr, FALSE);  // 下次 WM_PAINT 时重建设备
+    }
+}
+
+}  // namespace picv
