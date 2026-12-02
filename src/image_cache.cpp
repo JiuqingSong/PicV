@@ -4,19 +4,19 @@
 
 #include <algorithm>
 
-#include "decode_wic.h"
+#include "decode/decoder.h"
 
 namespace picv {
 namespace {
 
 DecodedImage DecodeFile(const std::wstring& path) {
     DecodedImage result;
-    WicImageFile file;
-    if (!file.Open(path, result.error)) return result;
-    result.width = file.Width();
-    result.height = file.Height();
+    auto decoder = ImageDecoder::Open(path, result.error);
+    if (!decoder) return result;
+    result.width = decoder->Info().width;
+    result.height = decoder->Info().height;
     auto image = std::make_shared<Image>();
-    if (file.Decode(kMaxTextureDim, *image, result.error)) result.image = std::move(image);
+    if (decoder->Decode(0, 0, *image, result.error)) result.image = std::move(image);
     return result;
 }
 

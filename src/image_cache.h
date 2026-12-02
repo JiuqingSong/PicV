@@ -17,7 +17,7 @@ namespace picv {
 
 struct DecodedImage {
     std::shared_ptr<const Image> image;  // 解码失败时为空
-    uint32_t width = 0;                  // 原图尺寸
+    uint32_t width = 0;                  // 原图尺寸（已按方向转正）
     uint32_t height = 0;
     std::wstring error;
 };

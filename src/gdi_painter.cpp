@@ -1,6 +1,8 @@
 #include "gdi_painter.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "theme.h"
@@ -49,9 +51,10 @@ void DrawImage(HDC dc, const Image& image, const RECT& dest) {
     const int dh = dest.bottom - dest.top;
     BITMAPINFO bi = MakeBitmapInfo(image);
     if (!image.hasAlpha) {
-        if (dw == int(image.width) && dh == int(image.height)) {
-            // 尺寸一致（预览图通常如此）：直接复制像素，最快
-            SetDIBitsToDevice(dc, dest.left, dest.top, dw, dh, 0, 0, 0, image.height,
+        if (std::abs(dw - int(image.width)) <= 2 && std::abs(dh - int(image.height)) <= 2) {
+            // 尺寸一致（预览图如此，最多因取整差 1–2 像素）：直接复制像素，比缩放快得多
+            SetDIBitsToDevice(dc, dest.left, dest.top, std::min<DWORD>(dw, image.width),
+                              std::min<DWORD>(dh, image.height), 0, 0, 0, image.height,
                               image.pixels.get(), &bi, DIB_RGB_COLORS);
             return;
         }
@@ -84,31 +87,33 @@ void DrawImage(HDC dc, const Image& image, const RECT& dest) {
 void PaintWithGdi(HDC hdc, int clientW, int clientH, const Image* image,
                   const Placement& place, UINT dpi) {
     if (clientW <= 0 || clientH <= 0) return;
-    // 先画到内存位图再一次性复制到窗口，避免闪烁
-    HDC mem = CreateCompatibleDC(hdc);
-    HBITMAP back = CreateCompatibleBitmap(hdc, clientW, clientH);
-    HGDIOBJ oldBack = SelectObject(mem, back);
-
-    RECT all{0, 0, clientW, clientH};
+    // 直接画到窗口上，不用双缓冲：第一帧时窗口还处于隐藏（cloak）状态不会闪烁，
+    // 背景只画图片四周，与图片不重叠。省去整窗口大小的缓冲区分配、填充和复制（大窗口约 5 ms）。
     HBRUSH bg = CreateSolidBrush(ToColorRef(kBackground));
-    FillRect(mem, &all, bg);
+    const bool hasImage = image && *image && place.w > 0;
+    if (!hasImage) {
+        RECT all{0, 0, clientW, clientH};
+        FillRect(hdc, &all, bg);
+        DeleteObject(bg);
+        return;
+    }
+    const RECT dest{LONG(place.x), LONG(place.y), LONG(place.x + place.w), LONG(place.y + place.h)};
+    const RECT bands[4] = {{0, 0, clientW, dest.top},
+                           {0, dest.bottom, clientW, clientH},
+                           {0, dest.top, dest.left, dest.bottom},
+                           {dest.right, dest.top, clientW, dest.bottom}};
+    for (const RECT& r : bands) {
+        if (r.right > r.left && r.bottom > r.top) FillRect(hdc, &r, bg);
+    }
     DeleteObject(bg);
 
-    if (image && *image && place.w > 0) {
-        RECT dest{LONG(place.x), LONG(place.y), LONG(place.x + place.w), LONG(place.y + place.h)};
-        if (image->hasAlpha) {
-            HBRUSH checker = CreateCheckerBrush(hdc, CheckerCellPixels(dpi));
-            SetBrushOrgEx(mem, 0, 0, nullptr);  // 棋盘格固定在窗口坐标上
-            FillRect(mem, &dest, checker);
-            DeleteObject(checker);
-        }
-        DrawImage(mem, *image, dest);
+    if (image->hasAlpha) {
+        HBRUSH checker = CreateCheckerBrush(hdc, CheckerCellPixels(dpi));
+        SetBrushOrgEx(hdc, 0, 0, nullptr);  // 棋盘格固定在窗口坐标上
+        FillRect(hdc, &dest, checker);
+        DeleteObject(checker);
     }
-
-    BitBlt(hdc, 0, 0, clientW, clientH, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, oldBack);
-    DeleteObject(back);
-    DeleteDC(mem);
+    DrawImage(hdc, *image, dest);
 }
 
 }  // namespace picv

@@ -8,9 +8,11 @@
 #include <string>
 #include <thread>
 
-#include "decode_wic.h"
+#include "decode/decoder.h"
+#include "decode/pixel_ops.h"
 #include "layout.h"
 #include "main_window.h"
+#include "probe.h"
 #include "renderer.h"
 #include "timeline.h"
 
@@ -24,6 +26,8 @@ struct Options {
     std::wstring benchLog;     // --bench <log>：启动计时
     std::wstring navBenchLog;  // --bench-nav <log> [--bench-nav-interval <ms>]：切换图片计时
     UINT navBenchInterval = 400;
+    std::wstring probeDir;  // --probe <dir> <files...>：测试解码
+    std::vector<std::wstring> probeFiles;
 };
 
 Options ParseCommandLine() {
@@ -38,6 +42,9 @@ Options ParseCommandLine() {
             opt.navBenchLog = argv[++i];
         } else if (arg == L"--bench-nav-interval" && i + 1 < argc) {
             opt.navBenchInterval = UINT(_wtoi(argv[++i]));
+        } else if (arg == L"--probe" && i + 1 < argc) {
+            opt.probeDir = argv[++i];
+            while (++i < argc) opt.probeFiles.push_back(argv[i]);
         } else if (opt.file.empty()) {
             opt.file = arg;
         }
@@ -70,28 +77,48 @@ struct StartupDecode {
     }
 };
 
-// 先按窗口大小解码一张预览图（供 GDI 尽快显示），再解码完整图。
+// GDI 画第一帧用的图：缩小到显示尺寸并转正（GDI 不能旋转）。不需要时返回 false。
+bool MakeGdiPreview(const Image& full, const Placement& p, Image& out) {
+    Image scaled;
+    const Image* src = &full;
+    const uint32_t w = uint32_t(full.SwapsAxes() ? p.h : p.w);
+    const uint32_t h = uint32_t(full.SwapsAxes() ? p.w : p.h);
+    if (w < full.width && ResizeImage(full, w, h, scaled, /*fast=*/true)) src = &scaled;
+    if (src->orientation != 1) return OrientImage(*src, out);
+    if (src == &scaled) {
+        out = std::move(scaled);
+        return true;
+    }
+    return false;
+}
+
+// 先按窗口大小解码一张预览图（供 GDI 尽快显示；只对能快速缩小解码的格式），再解码完整图。
 void DecodeStartupImage(const std::wstring& path, std::shared_future<SIZE> clientSize,
                         StartupDecode& out) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    WicImageFile file;
     std::wstring error;
-    if (!file.Open(path, error)) {
+    auto decoder = ImageDecoder::Open(path, error);
+    if (!decoder) {
         std::lock_guard lock(out.mutex);
         out.error = std::move(error);
         out.previewDone = out.fullDone = true;
     } else {
+        const ImageInfo info = decoder->Info();
         {
             std::lock_guard lock(out.mutex);
-            out.width = file.Width();
-            out.height = file.Height();
+            out.width = info.width;
+            out.height = info.height;
         }
         const SIZE cs = clientSize.get();
-        const Placement p = FitToWindow(file.Width(), file.Height(), float(cs.cx), float(cs.cy));
-        if (p.scale < 1.f) {
-            Image preview;
+        const Placement p = FitToWindow(info.width, info.height, float(cs.cx), float(cs.cy));
+        // 缩小到一半以下时，DCT 缩放解码比完整解码快得多；否则直接完整解码再缩小
+        if (p.scale <= 0.5f && decoder->HasFastScaledDecode()) {
+            Image preview, oriented;
             std::wstring ignored;
-            file.DecodeScaled(uint32_t(p.w), uint32_t(p.h), preview, ignored);
+            decoder->Decode(uint32_t(p.w), uint32_t(p.h), preview, ignored, /*fastResize=*/true);
+            if (preview && preview.orientation != 1 && OrientImage(preview, oriented)) {
+                preview = std::move(oriented);
+            }
             timeline::Mark(L"预览图解码完成（后台线程）");
             std::lock_guard lock(out.mutex);
             out.preview = std::move(preview);
@@ -100,10 +127,20 @@ void DecodeStartupImage(const std::wstring& path, std::shared_future<SIZE> clien
         out.cv.notify_all();
 
         Image full;
-        bool ok = file.Decode(kMaxTextureDim, full, error);
+        bool ok = decoder->Decode(0, 0, full, error);
         timeline::Mark(L"完整解码完成（后台线程）");
+        Image preview;
+        bool needPreview;
+        {
+            std::lock_guard lock(out.mutex);
+            needPreview = !out.previewDone;
+        }
+        if (ok && needPreview && MakeGdiPreview(full, p, preview)) {
+            timeline::Mark(L"预览图生成完成（后台线程）");
+        }
         std::lock_guard lock(out.mutex);
         out.full = std::move(full);
+        if (preview) out.preview = std::move(preview);
         if (!ok) out.error = std::move(error);
         out.previewDone = out.fullDone = true;
     }
@@ -116,6 +153,7 @@ void DecodeStartupImage(const std::wstring& path, std::shared_future<SIZE> clien
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     timeline::Mark(L"进入 wWinMain");
     const Options opt = ParseCommandLine();
+    if (!opt.probeDir.empty()) return RunProbe(opt.probeDir, opt.probeFiles);
 
     // 三件事并行：GPU 设备创建（最慢，约 100 ms）、解码、窗口创建
     ComPtr<ID3D11Device> device;

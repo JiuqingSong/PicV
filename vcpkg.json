@@ -1,0 +1,19 @@
+{
+  "name": "picv",
+  "version-string": "0.1.0",
+  "builtin-baseline": "6af24fcd31b5a05b2a2df14fe48b2e1f9411973e",
+  "dependencies": [
+    { "name": "libjpeg-turbo", "features": ["turbojpeg"] },
+    "libspng",
+    { "name": "libpng", "features": ["apng"] },
+    "giflib",
+    "libwebp",
+    { "name": "libavif", "features": ["dav1d"] },
+    { "name": "libheif", "default-features": false, "features": ["libde265"] },
+    "libjxl",
+    "libraw",
+    "lunasvg",
+    "lcms",
+    "stb"
+  ]
+}

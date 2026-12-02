@@ -184,8 +184,24 @@ void Renderer::Render(const Placement& place) {
     if (bitmap) {
         const D2D1_RECT_F dest = D2D1::RectF(place.x, place.y, place.x + place.w, place.y + place.h);
         if (image_->hasAlpha) dc_->FillRectangle(dest, checker_.Get());
+        // 位图按文件中的方向存放，用变换转正：先画到 (0,0)-(w0,h0)，再旋转/翻转并平移到 place
+        const float w0 = image_->SwapsAxes() ? place.h : place.w;
+        const float h0 = image_->SwapsAxes() ? place.w : place.h;
+        D2D1::Matrix3x2F orient;
+        switch (image_->orientation) {
+            case 2: orient = D2D1::Matrix3x2F(-1, 0, 0, 1, w0, 0); break;
+            case 3: orient = D2D1::Matrix3x2F(-1, 0, 0, -1, w0, h0); break;
+            case 4: orient = D2D1::Matrix3x2F(1, 0, 0, -1, 0, h0); break;
+            case 5: orient = D2D1::Matrix3x2F(0, 1, 1, 0, 0, 0); break;
+            case 6: orient = D2D1::Matrix3x2F(0, 1, -1, 0, h0, 0); break;
+            case 7: orient = D2D1::Matrix3x2F(0, -1, -1, 0, h0, w0); break;
+            case 8: orient = D2D1::Matrix3x2F(0, -1, 1, 0, 0, w0); break;
+            default: orient = D2D1::Matrix3x2F::Identity(); break;
+        }
+        dc_->SetTransform(orient * D2D1::Matrix3x2F::Translation(place.x, place.y));
+        const D2D1_RECT_F local = D2D1::RectF(0, 0, w0, h0);
         // 相对于位图的缩放比例（位图可能因超大而被预先缩小过）
-        const float scale = place.w / float(image_->width);
+        const float scale = w0 / float(image_->width);
         D2D1_INTERPOLATION_MODE mode;
         if (scale >= 2.f || scale == 1.f) {
             mode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;  // 放大时看清像素；100% 时逐像素对应
@@ -194,7 +210,8 @@ void Renderer::Render(const Placement& place) {
         } else {
             mode = D2D1_INTERPOLATION_MODE_LINEAR;
         }
-        dc_->DrawBitmap(bitmap, dest, 1.f, mode, nullptr, nullptr);
+        dc_->DrawBitmap(bitmap, local, 1.f, mode, nullptr, nullptr);
+        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     }
     HRESULT hr = dc_->EndDraw();
     if (SUCCEEDED(hr)) hr = swapChain_->Present(1, 0);

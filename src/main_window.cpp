@@ -355,7 +355,8 @@ void MainWindow::OnPaint() {
     if (gpuReady_) {
         RenderGpu();
     } else {
-        const Image* img = shown_ ? shown_.get() : (preview_ ? &preview_ : nullptr);
+        // 预览图已缩小并转正，优先使用
+        const Image* img = preview_ ? &preview_ : shown_.get();
         SIZE cs = ClientSize();
         PaintWithGdi(hdc, cs.cx, cs.cy, img, CurrentPlacement(), GetDpiForWindow(hwnd_));
     }
