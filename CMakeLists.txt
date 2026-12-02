@@ -24,6 +24,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(libjpeg-turbo CONFIG REQUIRED)
 find_package(SPNG CONFIG REQUIRED)
+find_package(PNG REQUIRED)
 find_package(GIF REQUIRED)
 find_package(WebP CONFIG REQUIRED)
 find_package(libavif CONFIG REQUIRED)
@@ -39,6 +40,7 @@ add_executable(picv WIN32
     src/main.cpp
     src/main_window.cpp
     src/renderer.cpp
+    src/animation_player.cpp
     src/folder.cpp
     src/formats.cpp
     src/gdi_painter.cpp
@@ -52,6 +54,7 @@ add_executable(picv WIN32
     src/decode/pixel_ops.cpp
     src/decode/decode_jpeg.cpp
     src/decode/decode_png.cpp
+    src/decode/decode_apng.cpp
     src/decode/decode_gif.cpp
     src/decode/decode_webp.cpp
     src/decode/decode_avif.cpp
@@ -64,9 +67,10 @@ add_executable(picv WIN32
 target_compile_definitions(picv PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(picv PRIVATE /utf-8 /W4 /permissive-)
 target_link_libraries(picv PRIVATE
-    d3d11 dxgi d2d1 windowscodecs dwmapi msimg32 shlwapi
+    d3d11 dxgi d2d1 windowscodecs dwmapi msimg32 shlwapi winmm
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg>,libjpeg-turbo::turbojpeg,libjpeg-turbo::turbojpeg-static>
     $<IF:$<TARGET_EXISTS:spng::spng>,spng::spng,spng::spng_static>
+    PNG::PNG
     GIF::GIF
     WebP::webp WebP::webpdemux
     avif

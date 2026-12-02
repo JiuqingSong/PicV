@@ -1,7 +1,9 @@
 #include <webp/decode.h>
 #include <webp/demux.h>
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "decoders.h"
 #include "exif.h"
@@ -10,7 +12,71 @@
 namespace picv {
 namespace {
 
+std::vector<uint8_t> ReadIccChunk(const WebPData& data) {
+    std::vector<uint8_t> icc;
+    if (WebPDemuxer* demux = WebPDemux(&data)) {
+        WebPChunkIterator it;
+        if (WebPDemuxGetChunk(demux, "ICCP", 1, &it)) {
+            icc.assign(it.chunk.bytes, it.chunk.bytes + it.chunk.size);
+            WebPDemuxReleaseChunkIterator(&it);
+        }
+        WebPDemuxDelete(demux);
+    }
+    return icc;
+}
+
+class WebPAnimation : public AnimationDecoder {
+public:
+    WebPAnimation(std::shared_ptr<FileBytes> file, bool hasAlpha) : file_(std::move(file)), hasAlpha_(hasAlpha) {
+        const WebPData data = {file_->data.get(), file_->size};
+        icc_ = ReadIccChunk(data);
+        WebPAnimDecoderOptions opts;
+        WebPAnimDecoderOptionsInit(&opts);
+        opts.color_mode = MODE_BGRA;  // 未预乘：先做颜色管理再预乘
+        opts.use_threads = 1;
+        dec_ = WebPAnimDecoderNew(&data, &opts);
+        if (dec_) WebPAnimDecoderGetInfo(dec_, &info_);
+    }
+    ~WebPAnimation() override {
+        if (dec_) WebPAnimDecoderDelete(dec_);
+    }
+
+    bool NextFrame(Image& out, uint32_t& delayMs, std::wstring& error) override {
+        if (dec_ && !WebPAnimDecoderHasMoreFrames(dec_)) {
+            WebPAnimDecoderReset(dec_);
+            lastTimestamp_ = 0;
+        }
+        uint8_t* buf = nullptr;
+        int timestamp = 0;  // 本帧结束的时刻（毫秒）
+        if (!dec_ || !WebPAnimDecoderGetNext(dec_, &buf, &timestamp) ||
+            !EnsureImage(out, info_.canvas_width, info_.canvas_height)) {
+            error = L"WebP 动画解码失败";
+            return false;
+        }
+        std::memcpy(out.pixels.get(), buf, size_t(out.stride) * out.height);
+        PrepareForDisplay(out, icc_, 0, 0, hasAlpha_);
+        out.hasAlpha = hasAlpha_;
+        out.orientation = 1;
+        delayMs = NormalizeFrameDelay(uint32_t(std::max(0, timestamp - lastTimestamp_)));
+        lastTimestamp_ = timestamp;
+        return true;
+    }
+
+private:
+    std::shared_ptr<FileBytes> file_;
+    bool hasAlpha_;
+    std::vector<uint8_t> icc_;
+    WebPAnimDecoder* dec_ = nullptr;
+    WebPAnimInfo info_{};
+    int lastTimestamp_ = 0;
+};
+
 class WebPDecoder : public ImageDecoder {
+public:
+    std::unique_ptr<AnimationDecoder> OpenAnimation() override {
+        return info_.animated ? std::make_unique<WebPAnimation>(file_, info_.hasAlpha) : nullptr;
+    }
+
 protected:
     bool ReadHeader(std::wstring& error) override {
         WebPBitstreamFeatures f{};
@@ -27,14 +93,7 @@ protected:
 
     bool DecodeFrame(uint32_t, uint32_t, RawFrame& out, std::wstring& error) override {
         const WebPData data = {file_->data.get(), file_->size};
-        if (WebPDemuxer* demux = WebPDemux(&data)) {
-            WebPChunkIterator it;
-            if (WebPDemuxGetChunk(demux, "ICCP", 1, &it)) {
-                out.icc.assign(it.chunk.bytes, it.chunk.bytes + it.chunk.size);
-                WebPDemuxReleaseChunkIterator(&it);
-            }
-            WebPDemuxDelete(demux);
-        }
+        out.icc = ReadIccChunk(data);
 
         if (info_.animated) {
             // 第一帧（由 libwebp 合成到画布）

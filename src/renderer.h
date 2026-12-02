@@ -27,6 +27,9 @@ public:
     void SetImage(std::shared_ptr<const Image> image);
     // 提前上传到显存（例如下一张），切换时省去上传时间。
     void Preload(const std::shared_ptr<const Image>& image);
+    // 动画：显示这一帧（代替静态图片），直到 ClearAnimationFrame。
+    void SetAnimationFrame(const Image& frame);
+    void ClearAnimationFrame();
     // place：整张图在客户区中的位置；place.w 为 0 表示没有图片。
     void Render(const Placement& place);
 
@@ -49,6 +52,10 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
     };
     std::vector<GpuBitmap> gpuCache_;
+
+    // 动画当前帧（animMeta_ 只用尺寸、方向、透明这几个字段，不含像素）
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> animBitmap_;
+    Image animMeta_;
 
     ComPtr<ID2D1Factory1> factory_;
     ComPtr<ID3D11Device> d3d_;

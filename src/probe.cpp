@@ -86,6 +86,38 @@ int RunProbe(const std::wstring& outDir, const std::vector<std::wstring>& files)
         const Image* out = &img;
         if (img.orientation != 1 && OrientImage(img, oriented)) out = &oriented;
         SavePng(*out, outDir + L"\\" + name + L".png");
+
+        // 动画：解码前 40 帧，记录各帧时长和平均解码耗时，并把第 6 帧存为 PNG
+        if (auto anim = info.animated ? dec->OpenAnimation() : nullptr) {
+            Image frame;
+            std::wstring delays;
+            uint32_t delay = 0;
+            int n = 0;
+            QueryPerformanceCounter(&t0);
+            for (; n < 40; ++n) {
+                if (!anim->NextFrame(frame, delay, error)) break;
+                if (n < 12) {
+                    uint32_t sum = 0;  // 简单校验和：确认各帧内容确实不同
+                    for (uint32_t y = 0; y < frame.height; ++y) {
+                        const uint8_t* p = frame.Row(y);
+                        for (uint32_t x = 0; x < frame.width * 4; ++x) sum = sum * 31 + p[x];
+                    }
+                    wchar_t buf[48];
+                    swprintf_s(buf, L"%u[%04X] ", delay, sum & 0xFFFF);
+                    delays += buf;
+                }
+                if (n == 5) {
+                    Image o;
+                    const Image* f = &frame;
+                    if (frame.orientation != 1 && OrientImage(frame, o)) f = &o;
+                    SavePng(*f, outDir + L"\\" + name + L".frame6.png");
+                }
+            }
+            QueryPerformanceCounter(&t1);
+            const double per = n ? double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(freq.QuadPart) / n : 0;
+            fwprintf(log, L"    动画：解码 %d 帧（每帧 %.2f ms）%s 时长(ms)：%s\n", n, per,
+                     n < 40 ? (L"失败：" + error).c_str() : L"", delays.c_str());
+        }
     }
     fclose(log);
     return 0;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <thread>
+#include <vector>
 
 #include "decoders.h"
 #include "pixel_ops.h"
@@ -37,23 +38,90 @@ uint8_t OrientationFromTransforms(const avifImage* img) {
     return 1;
 }
 
+avifDecoder* CreateAvifDecoder(const FileBytes& file) {
+    avifDecoder* dec = avifDecoderCreate();
+    if (!dec) return nullptr;
+    dec->maxThreads = int(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
+    dec->strictFlags = AVIF_STRICT_DISABLED;  // 尽量容忍不规范的文件
+    if (avifDecoderSetIOMemory(dec, file.data.get(), file.size) != AVIF_RESULT_OK ||
+        avifDecoderParse(dec) != AVIF_RESULT_OK) {
+        avifDecoderDestroy(dec);
+        return nullptr;
+    }
+    return dec;
+}
+
+// 把当前帧（YUV）转换成未预乘 BGRA，并取出色彩信息
+bool ConvertAvifFrame(const avifImage* img, Image& out, std::vector<uint8_t>& icc, uint16_t& primaries,
+                      uint16_t& transfer) {
+    if (img->icc.size) {
+        icc.assign(img->icc.data, img->icc.data + img->icc.size);
+    } else {
+        primaries = uint16_t(img->colorPrimaries);
+        transfer = uint16_t(img->transferCharacteristics);
+    }
+    if (!EnsureImage(out, img->width, img->height)) return false;
+    avifRGBImage rgb;
+    avifRGBImageSetDefaults(&rgb, img);
+    rgb.format = AVIF_RGB_FORMAT_BGRA;
+    rgb.depth = 8;
+    rgb.pixels = out.pixels.get();
+    rgb.rowBytes = out.stride;
+    return avifImageYUVToRGB(img, &rgb) == AVIF_RESULT_OK;
+}
+
+class AvifAnimation : public AnimationDecoder {
+public:
+    explicit AvifAnimation(std::shared_ptr<FileBytes> file) : file_(std::move(file)) {
+        dec_ = CreateAvifDecoder(*file_);
+        if (dec_) {
+            orientation_ = OrientationFromTransforms(dec_->image);
+            hasAlpha_ = dec_->alphaPresent != AVIF_FALSE;
+        }
+    }
+    ~AvifAnimation() override {
+        if (dec_) avifDecoderDestroy(dec_);
+    }
+
+    bool NextFrame(Image& out, uint32_t& delayMs, std::wstring& error) override {
+        avifResult r = dec_ ? avifDecoderNextImage(dec_) : AVIF_RESULT_UNKNOWN_ERROR;
+        if (r == AVIF_RESULT_NO_IMAGES_REMAINING) {  // 到末尾，从头开始
+            r = avifDecoderReset(dec_);
+            if (r == AVIF_RESULT_OK) r = avifDecoderNextImage(dec_);
+        }
+        std::vector<uint8_t> icc;
+        uint16_t primaries = 0, transfer = 0;
+        if (r != AVIF_RESULT_OK || !ConvertAvifFrame(dec_->image, out, icc, primaries, transfer)) {
+            error = L"AVIF 动画解码失败";
+            return false;
+        }
+        PrepareForDisplay(out, icc, primaries, transfer, hasAlpha_);
+        out.hasAlpha = hasAlpha_;
+        out.orientation = orientation_;
+        delayMs = NormalizeFrameDelay(uint32_t(dec_->imageTiming.duration * 1000.0 + 0.5));
+        return true;
+    }
+
+private:
+    std::shared_ptr<FileBytes> file_;
+    avifDecoder* dec_ = nullptr;
+    uint8_t orientation_ = 1;
+    bool hasAlpha_ = false;
+};
+
 class AvifDecoder : public ImageDecoder {
 public:
     ~AvifDecoder() override {
         if (dec_) avifDecoderDestroy(dec_);
     }
+    std::unique_ptr<AnimationDecoder> OpenAnimation() override {
+        return info_.animated ? std::make_unique<AvifAnimation>(file_) : nullptr;
+    }
 
 protected:
     bool ReadHeader(std::wstring& error) override {
-        dec_ = avifDecoderCreate();
+        dec_ = CreateAvifDecoder(*file_);
         if (!dec_) {
-            error = L"内存不足";
-            return false;
-        }
-        dec_->maxThreads = int(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
-        dec_->strictFlags = AVIF_STRICT_DISABLED;  // 尽量容忍不规范的文件
-        if (avifDecoderSetIOMemory(dec_, file_->data.get(), file_->size) != AVIF_RESULT_OK ||
-            avifDecoderParse(dec_) != AVIF_RESULT_OK) {
             error = L"AVIF 文件头无效";
             return false;
         }
@@ -66,29 +134,9 @@ protected:
     }
 
     bool DecodeFrame(uint32_t, uint32_t, RawFrame& out, std::wstring& error) override {
-        if (avifDecoderNthImage(dec_, 0) != AVIF_RESULT_OK) {
+        if (avifDecoderNthImage(dec_, 0) != AVIF_RESULT_OK ||
+            !ConvertAvifFrame(dec_->image, out.image, out.icc, out.cicpPrimaries, out.cicpTransfer)) {
             error = L"AVIF 解码失败";
-            return false;
-        }
-        const avifImage* img = dec_->image;
-        if (img->icc.size) {
-            out.icc.assign(img->icc.data, img->icc.data + img->icc.size);
-        } else {
-            out.cicpPrimaries = uint16_t(img->colorPrimaries);
-            out.cicpTransfer = uint16_t(img->transferCharacteristics);
-        }
-        if (!AllocateImage(out.image, img->width, img->height)) {
-            error = L"内存不足";
-            return false;
-        }
-        avifRGBImage rgb;
-        avifRGBImageSetDefaults(&rgb, img);
-        rgb.format = AVIF_RGB_FORMAT_BGRA;
-        rgb.depth = 8;
-        rgb.pixels = out.image.pixels.get();
-        rgb.rowBytes = out.image.stride;
-        if (avifImageYUVToRGB(img, &rgb) != AVIF_RESULT_OK) {
-            error = L"AVIF 颜色转换失败";
             return false;
         }
         return true;

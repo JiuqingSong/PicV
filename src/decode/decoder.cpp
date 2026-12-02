@@ -114,6 +114,21 @@ std::unique_ptr<ImageDecoder> CreateDecoder(ImageFormat format) {
 
 }  // namespace
 
+bool EnsureImage(Image& image, uint32_t w, uint32_t h) {
+    if (image && image.width == w && image.height == h) return true;
+    return AllocateImage(image, w, h);
+}
+
+void PrepareForDisplay(Image& image, const std::vector<uint8_t>& icc, uint16_t cicpPrimaries,
+                       uint16_t cicpTransfer, bool hasAlpha) {
+    if (!icc.empty()) {
+        IccToSrgb(image, icc.data(), icc.size());
+    } else if (cicpPrimaries || cicpTransfer) {
+        CicpToSrgb(image, cicpPrimaries, cicpTransfer);
+    }
+    if (hasAlpha) Premultiply(image);
+}
+
 std::unique_ptr<ImageDecoder> ImageDecoder::Open(const std::wstring& path, std::wstring& error) {
     auto file = std::make_shared<FileBytes>();
     if (!ReadWholeFile(path, *file, error)) return nullptr;
@@ -146,12 +161,7 @@ bool ImageDecoder::Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring
     if (!DecodeFrame(storedBoxW, storedBoxH, frame, error)) return false;
     Image& img = frame.image;
     if (!frame.premultiplied) {
-        if (!frame.icc.empty()) {
-            IccToSrgb(img, frame.icc.data(), frame.icc.size());
-        } else if (frame.cicpPrimaries || frame.cicpTransfer) {
-            CicpToSrgb(img, frame.cicpPrimaries, frame.cicpTransfer);
-        }
-        if (info_.hasAlpha) Premultiply(img);
+        PrepareForDisplay(img, frame.icc, frame.cicpPrimaries, frame.cicpTransfer, info_.hasAlpha);
     }
 
     uint32_t w, h;

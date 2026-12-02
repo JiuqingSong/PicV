@@ -101,6 +101,7 @@ bool Renderer::CreateDevice() {
 void Renderer::DiscardDevice() {
     if (dc_) dc_->SetTarget(nullptr);
     gpuCache_.clear();
+    animBitmap_.Reset();  // 下一帧到来时重建
     checker_.Reset();
     target_.Reset();
     dc_.Reset();
@@ -151,6 +152,31 @@ void Renderer::Preload(const std::shared_ptr<const Image>& image) {
     if (image_) GetBitmap(image_);
 }
 
+void Renderer::SetAnimationFrame(const Image& frame) {
+    if (!dc_ || !frame) return;
+    // 同一动画的帧尺寸相同：复用位图，只更新像素
+    if (!animBitmap_ || animMeta_.width != frame.width || animMeta_.height != frame.height) {
+        animBitmap_.Reset();
+        const auto props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(dc_->CreateBitmap(D2D1::SizeU(frame.width, frame.height), frame.pixels.get(),
+                                     frame.stride, props, &animBitmap_))) {
+            return;
+        }
+    } else if (FAILED(animBitmap_->CopyFromMemory(nullptr, frame.pixels.get(), frame.stride))) {
+        return;
+    }
+    animMeta_.width = frame.width;
+    animMeta_.height = frame.height;
+    animMeta_.orientation = frame.orientation;
+    animMeta_.hasAlpha = frame.hasAlpha;
+}
+
+void Renderer::ClearAnimationFrame() {
+    animBitmap_.Reset();
+}
+
 ID2D1Bitmap1* Renderer::GetBitmap(const std::shared_ptr<const Image>& image) {
     constexpr size_t kGpuCacheSize = 3;  // 当前 + 前后各一张
     if (!dc_ || !image || !*image) return nullptr;
@@ -180,15 +206,17 @@ void Renderer::Render(const Placement& place) {
     dc_->BeginDraw();
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     dc_->Clear(ToColorF(kBackground));
-    ID2D1Bitmap1* bitmap = place.w > 0 ? GetBitmap(image_) : nullptr;
+    // 动画播放中显示当前帧（专用位图），否则显示静态图片
+    const Image* src = animBitmap_ ? &animMeta_ : image_.get();
+    ID2D1Bitmap1* bitmap = place.w <= 0 ? nullptr : animBitmap_ ? animBitmap_.Get() : GetBitmap(image_);
     if (bitmap) {
         const D2D1_RECT_F dest = D2D1::RectF(place.x, place.y, place.x + place.w, place.y + place.h);
-        if (image_->hasAlpha) dc_->FillRectangle(dest, checker_.Get());
+        if (src->hasAlpha) dc_->FillRectangle(dest, checker_.Get());
         // 位图按文件中的方向存放，用变换转正：先画到 (0,0)-(w0,h0)，再旋转/翻转并平移到 place
-        const float w0 = image_->SwapsAxes() ? place.h : place.w;
-        const float h0 = image_->SwapsAxes() ? place.w : place.h;
+        const float w0 = src->SwapsAxes() ? place.h : place.w;
+        const float h0 = src->SwapsAxes() ? place.w : place.h;
         D2D1::Matrix3x2F orient;
-        switch (image_->orientation) {
+        switch (src->orientation) {
             case 2: orient = D2D1::Matrix3x2F(-1, 0, 0, 1, w0, 0); break;
             case 3: orient = D2D1::Matrix3x2F(-1, 0, 0, -1, w0, h0); break;
             case 4: orient = D2D1::Matrix3x2F(1, 0, 0, -1, 0, h0); break;
@@ -201,7 +229,7 @@ void Renderer::Render(const Placement& place) {
         dc_->SetTransform(orient * D2D1::Matrix3x2F::Translation(place.x, place.y));
         const D2D1_RECT_F local = D2D1::RectF(0, 0, w0, h0);
         // 相对于位图的缩放比例（位图可能因超大而被预先缩小过）
-        const float scale = w0 / float(image_->width);
+        const float scale = w0 / float(src->width);
         D2D1_INTERPOLATION_MODE mode;
         if (scale >= 2.f || scale == 1.f) {
             mode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;  // 放大时看清像素；100% 时逐像素对应

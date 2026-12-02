@@ -36,6 +36,24 @@ struct RawFrame {
     uint16_t cicpTransfer = 0;
 };
 
+// 动画逐帧解码：每帧都已合成到整个画布、做过颜色管理并预乘 alpha；播放到末尾后自动从头开始。
+class AnimationDecoder {
+public:
+    virtual ~AnimationDecoder() = default;
+    // 解码下一帧到 out（尺寸相同时复用 out 的缓冲区）。delayMs 为本帧的显示时长。
+    virtual bool NextFrame(Image& out, uint32_t& delayMs, std::wstring& error) = 0;
+};
+
+// 浏览器惯例：时长 ≤ 10 ms 的帧按 100 ms 播放（否则有些动图会快得离谱）
+inline uint32_t NormalizeFrameDelay(uint32_t ms) { return ms <= 10 ? 100 : ms; }
+
+// 确保 image 是 w×h 的位图（尺寸不同时重新分配）
+bool EnsureImage(Image& image, uint32_t w, uint32_t h);
+
+// 颜色管理 + 预乘（就地）：image 为未预乘的 BGRA
+void PrepareForDisplay(Image& image, const std::vector<uint8_t>& icc, uint16_t cicpPrimaries,
+                       uint16_t cicpTransfer, bool hasAlpha);
+
 // 一个文件的解码器。Open 读入文件、识别格式并解析文件头；Decode 解码第一帧。
 class ImageDecoder {
 public:
@@ -50,6 +68,9 @@ public:
     // 0 表示不限）且不超过 kMaxTextureDim。像素未转正，方向记在 Image::orientation。
     // fastResize：缩小时用快速滤镜（启动预览图用）。
     bool Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring& error, bool fastResize = false);
+
+    // 动画：返回逐帧解码器（独立于本对象，可在其他线程使用）；不是动画或不支持时返回空。
+    virtual std::unique_ptr<AnimationDecoder> OpenAnimation() { return nullptr; }
 
 protected:
     // 解析文件头，填写 info_（转正后的尺寸）和 orientation_。

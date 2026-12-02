@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "image.h"
+#include "animation_player.h"
 #include "image_cache.h"
 #include "layout.h"
 #include "renderer.h"
@@ -25,8 +26,9 @@ public:
     bool Create(HINSTANCE instance);
     SIZE ClientSize() const;
 
-    // 启动时的第一张图：width/height 为原图尺寸。
-    void SetDocument(std::wstring path, uint32_t width, uint32_t height, std::wstring error);
+    // 启动时的第一张图：width/height 为原图尺寸（已转正）。
+    void SetDocument(std::wstring path, uint32_t width, uint32_t height, std::wstring error,
+                     bool animated);
     void SetPreview(Image preview);
     void SetImage(Image image);
 
@@ -71,6 +73,9 @@ private:
     void PreloadNextToGpu();
     void DeleteCurrent();
     void NavBenchStep();
+    void StartAnimation();
+    void StopAnimation();
+    void OnAnimationTick();
 
     HWND hwnd_ = nullptr;
     Renderer renderer_;
@@ -81,6 +86,7 @@ private:
     std::wstring path_;
     std::wstring error_;
     bool loading_ = false;
+    bool animated_ = false;
 
     // 正在显示的图片（解码完成前继续显示上一张，避免黑屏）
     std::shared_ptr<const Image> shown_;
@@ -93,6 +99,11 @@ private:
     size_t index_ = 0;
     int direction_ = 1;
     std::unique_ptr<ImageCache> cache_;
+
+    // 动画播放
+    std::unique_ptr<AnimationPlayer> player_;
+    double nextFrameDueMs_ = 0;  // 下一帧应显示的时刻（按理想时间轴累加，避免误差累积）
+    bool timerPeriodRaised_ = false;
 
     // 滚轮（触摸板）
     int wheelAccum_ = 0;

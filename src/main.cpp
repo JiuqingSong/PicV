@@ -67,6 +67,7 @@ struct StartupDecode {
     bool fullDone = false;
     uint32_t width = 0;
     uint32_t height = 0;
+    bool animated = false;
     std::wstring error;
     Image preview;
     Image full;
@@ -108,6 +109,7 @@ void DecodeStartupImage(const std::wstring& path, std::shared_future<SIZE> clien
             std::lock_guard lock(out.mutex);
             out.width = info.width;
             out.height = info.height;
+            out.animated = info.animated;
         }
         const SIZE cs = clientSize.get();
         const Placement p = FitToWindow(info.width, info.height, float(cs.cx), float(cs.cy));
@@ -188,7 +190,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (decodeThread.joinable()) {
         decode.WaitPreview();
         std::lock_guard lock(decode.mutex);
-        window.SetDocument(opt.file, decode.width, decode.height, decode.error);
+        window.SetDocument(opt.file, decode.width, decode.height, decode.error, decode.animated);
         window.SetPreview(std::move(decode.preview));
         if (decode.fullDone) window.SetImage(std::move(decode.full));
     }
@@ -198,7 +200,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     // 主线程不阻塞等待，立即进入消息循环，窗口从第一帧起就能响应。
     window.SetStartupContinuation([&] {
         if (decode.full) {
-            window.SetDocument(opt.file, decode.width, decode.height, decode.error);
+            window.SetDocument(opt.file, decode.width, decode.height, decode.error, decode.animated);
             window.SetImage(std::move(decode.full));
         }
         if (!window.InitGpu(std::move(device))) {

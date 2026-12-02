@@ -27,6 +27,9 @@ public:
     ~PngDecoder() override {
         if (ctx_) spng_ctx_free(ctx_);
     }
+    std::unique_ptr<AnimationDecoder> OpenAnimation() override {
+        return info_.animated ? NewApngAnimation(file_) : nullptr;
+    }
 
 protected:
     bool ReadHeader(std::wstring& error) override {

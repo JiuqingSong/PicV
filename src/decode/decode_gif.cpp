@@ -104,8 +104,7 @@ public:
             if (DGifGetImageDesc(gif_) == GIF_ERROR) return false;
             if (!DrawFrame(gcb)) return false;
             canvas = &canvas_;
-            // 浏览器惯例：延迟 ≤ 10 ms 的帧按 100 ms 播放
-            delayMs = gcb.DelayTime <= 1 ? 100 : uint32_t(gcb.DelayTime) * 10;
+            delayMs = NormalizeFrameDelay(uint32_t(std::max(gcb.DelayTime, 0)) * 10);
             return true;
         }
     }
@@ -192,7 +191,38 @@ private:
 
 namespace {
 
+class GifAnimation : public AnimationDecoder {
+public:
+    explicit GifAnimation(std::shared_ptr<FileBytes> file) : file_(std::move(file)) {}
+
+    bool NextFrame(Image& out, uint32_t& delayMs, std::wstring& error) override {
+        const Image* canvas = nullptr;
+        for (int attempt = 0; attempt < 2 && !canvas; ++attempt) {
+            if (!open_ && !(open_ = gif_.Open(file_->data.get(), file_->size))) break;
+            if (!gif_.Next(canvas, delayMs)) open_ = false;  // 到末尾：下一轮从头开始
+        }
+        if (!canvas || !EnsureImage(out, canvas->width, canvas->height)) {
+            error = L"GIF 解码失败";
+            return false;
+        }
+        std::memcpy(out.pixels.get(), canvas->pixels.get(), size_t(canvas->stride) * canvas->height);
+        out.hasAlpha = true;
+        out.orientation = 1;
+        return true;
+    }
+
+private:
+    std::shared_ptr<FileBytes> file_;
+    GifCompositor gif_;
+    bool open_ = false;
+};
+
 class GifDecoder : public ImageDecoder {
+public:
+    std::unique_ptr<AnimationDecoder> OpenAnimation() override {
+        return info_.animated ? std::make_unique<GifAnimation>(file_) : nullptr;
+    }
+
 protected:
     bool ReadHeader(std::wstring& error) override {
         const uint8_t* d = file_->data.get();

@@ -19,6 +19,7 @@ struct DecodedImage {
     std::shared_ptr<const Image> image;  // 解码失败时为空
     uint32_t width = 0;                  // 原图尺寸（已按方向转正）
     uint32_t height = 0;
+    bool animated = false;  // image 为第一帧，播放时另行逐帧解码
     std::wstring error;
 };
 

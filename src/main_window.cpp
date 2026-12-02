@@ -1,7 +1,9 @@
 #include "main_window.h"
 
 #include <dwmapi.h>
+#include <timeapi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -20,7 +22,9 @@ constexpr wchar_t kAppName[] = L"picv";
 constexpr UINT WM_APP_FOLDER_LISTED = WM_APP + 1;  // lParam: std::vector<std::wstring>*
 constexpr UINT WM_APP_IMAGE_DECODED = WM_APP + 2;
 constexpr UINT WM_APP_STARTUP_READY = WM_APP + 3;
+constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 4;  // 动画解码线程：有新帧了（或出错了）
 constexpr UINT_PTR kNavBenchTimer = 1;
+constexpr UINT_PTR kAnimTimer = 2;
 
 constexpr int kPrefetchCount = 3;                       // 前后各预读 3 张
 constexpr size_t kCacheBudget = size_t(1) << 30;        // 预读内存上限 1 GB
@@ -38,6 +42,13 @@ double MsSince(const LARGE_INTEGER& start) {
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&freq);
     return double(now.QuadPart - start.QuadPart) * 1000.0 / double(freq.QuadPart);
+}
+
+double NowMs() {
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return double(now.QuadPart) * 1000.0 / double(freq.QuadPart);
 }
 
 }  // namespace
@@ -83,11 +94,12 @@ SIZE MainWindow::ClientSize() const {
 // 启动
 
 void MainWindow::SetDocument(std::wstring path, uint32_t width, uint32_t height,
-                             std::wstring error) {
+                             std::wstring error, bool animated) {
     path_ = std::move(path);
     shownWidth_ = width;
     shownHeight_ = height;
     error_ = std::move(error);
+    animated_ = animated;
     UpdateTitle();
 }
 
@@ -129,6 +141,7 @@ bool MainWindow::InitGpu(Microsoft::WRL::ComPtr<ID3D11Device> device) {
     RenderGpu();
     ValidateRect(hwnd_, nullptr);
     timeline::Mark(L"GPU 画面已提交");
+    if (benchLog_.empty()) StartAnimation();
     if (!benchLog_.empty()) {
         DwmFlush();
         timeline::Mark(L"GPU 画面已显示");
@@ -168,6 +181,7 @@ void MainWindow::OnFolderListed(std::vector<std::wstring> files) {
         current.image = shown_;
         current.width = shownWidth_;
         current.height = shownHeight_;
+        current.animated = animated_;
         current.error = error_;
         cache_->Put(path_, std::move(current));
     }
@@ -187,6 +201,7 @@ void MainWindow::Navigate(int delta) {
 }
 
 void MainWindow::ShowCurrent() {
+    StopAnimation();
     path_ = files_[index_];
     if (auto decoded = cache_->Find(path_)) {
         Display(*decoded);
@@ -198,14 +213,17 @@ void MainWindow::ShowCurrent() {
 }
 
 void MainWindow::Display(const DecodedImage& decoded) {
+    StopAnimation();
     loading_ = false;
     shown_ = decoded.image;
     shownWidth_ = decoded.width;
     shownHeight_ = decoded.height;
+    animated_ = decoded.animated;
     error_ = decoded.error;
     renderer_.SetImage(shown_);
     RenderGpu();
     UpdateTitle();
+    StartAnimation();
     if (navPending_) {
         wchar_t line[64];
         swprintf_s(line, L"%-4s %7.1f ms\n", navHit_ ? L"命中" : L"未命中", MsSince(navStart_));
@@ -275,7 +293,11 @@ void MainWindow::OnMouseWheel(int delta) {
 void MainWindow::DeleteCurrent() {
     if (files_.empty()) return;
     const std::wstring victim = files_[index_];
-    if (!RecycleFile(hwnd_, victim)) return;
+    StopAnimation();
+    if (!RecycleFile(hwnd_, victim)) {
+        StartAnimation();  // 没删掉（用户取消等）：继续播放
+        return;
+    }
     cache_->Remove(victim);
     files_.erase(files_.begin() + index_);
     if (files_.empty()) {
@@ -290,6 +312,58 @@ void MainWindow::DeleteCurrent() {
     }
     if (index_ >= files_.size()) index_ = files_.size() - 1;  // 删的是最后一张：显示前一张
     ShowCurrent();
+}
+
+// ---------------------------------------------------------------------------
+// 动画
+
+void MainWindow::StartAnimation() {
+    if (player_ || !gpuReady_ || !animated_ || loading_ || !error_.empty() || path_.empty()) return;
+    // 默认的系统计时器精度约 15.6 ms，动画帧间隔常为 10–40 ms；播放期间提高到 1 ms
+    timeBeginPeriod(1);
+    timerPeriodRaised_ = true;
+    player_ = std::make_unique<AnimationPlayer>(path_, hwnd_, WM_APP_ANIM_FRAME);
+    nextFrameDueMs_ = NowMs();
+}
+
+void MainWindow::StopAnimation() {
+    if (!player_) return;
+    KillTimer(hwnd_, kAnimTimer);
+    player_.reset();
+    renderer_.ClearAnimationFrame();  // 恢复显示静态的第一帧
+    if (timerPeriodRaised_) {
+        timeEndPeriod(1);
+        timerPeriodRaised_ = false;
+    }
+}
+
+void MainWindow::OnAnimationTick() {
+    if (!player_) return;
+    if (player_->Failed()) {
+        StopAnimation();
+        RenderGpu();
+        return;
+    }
+    const double now = NowMs();
+    if (IsIconic(hwnd_)) {  // 最小化时暂停（不取帧，解码线程填满缓冲后自然停下）
+        nextFrameDueMs_ = now + 200;
+        SetTimer(hwnd_, kAnimTimer, 200, nullptr);
+        return;
+    }
+    if (now < nextFrameDueMs_ - 0.5) {  // 还没到时间（新帧提前解码好了）
+        SetTimer(hwnd_, kAnimTimer, UINT(nextFrameDueMs_ - now + 0.5), nullptr);
+        return;
+    }
+    uint32_t delay = 0;
+    const Image* frame = player_->Front(delay);
+    if (!frame) return;  // 还没解码好：解码线程会投递 WM_APP_ANIM_FRAME
+    renderer_.SetAnimationFrame(*frame);
+    player_->Pop();
+    RenderGpu();
+    // 按理想时间轴排下一帧；落后太多（如窗口被拖动阻塞）就重新对齐，不追帧
+    nextFrameDueMs_ = now - nextFrameDueMs_ > 250 ? now + delay : nextFrameDueMs_ + delay;
+    const double wait = nextFrameDueMs_ - NowMs();
+    SetTimer(hwnd_, kAnimTimer, UINT(std::max(1.0, wait + 0.5)), nullptr);
 }
 
 void MainWindow::NavBenchStep() {
@@ -433,6 +507,13 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_TIMER:
             if (wp == kNavBenchTimer) NavBenchStep();
+            if (wp == kAnimTimer) {
+                KillTimer(hwnd_, kAnimTimer);
+                OnAnimationTick();
+            }
+            return 0;
+        case WM_APP_ANIM_FRAME:
+            OnAnimationTick();
             return 0;
         case WM_APP_FOLDER_LISTED: {
             std::unique_ptr<std::vector<std::wstring>> files(
@@ -447,6 +528,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (auto fn = std::move(startupContinuation_)) fn();
             return 0;
         case WM_DESTROY:
+            StopAnimation();
             cache_.reset();  // 先停掉解码线程
             PostQuitMessage(0);
             return 0;
