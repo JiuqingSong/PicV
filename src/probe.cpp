@@ -16,26 +16,6 @@ using Microsoft::WRL::ComPtr;
 namespace picv {
 namespace {
 
-const wchar_t* FormatName(ImageFormat f) {
-    switch (f) {
-        case ImageFormat::Jpeg: return L"JPEG";
-        case ImageFormat::Png:  return L"PNG";
-        case ImageFormat::Gif:  return L"GIF";
-        case ImageFormat::WebP: return L"WebP";
-        case ImageFormat::Avif: return L"AVIF";
-        case ImageFormat::Heif: return L"HEIF";
-        case ImageFormat::Jxl:  return L"JXL";
-        case ImageFormat::Bmp:  return L"BMP";
-        case ImageFormat::Tiff: return L"TIFF";
-        case ImageFormat::Ico:  return L"ICO";
-        case ImageFormat::Jxr:  return L"JXR";
-        case ImageFormat::Psd:  return L"PSD";
-        case ImageFormat::Svg:  return L"SVG";
-        case ImageFormat::Raw:  return L"RAW";
-        default:                return L"?";
-    }
-}
-
 bool SavePng(const Image& img, const std::wstring& path) {
     ComPtr<IWICImagingFactory> f;
     ComPtr<IWICStream> stream;

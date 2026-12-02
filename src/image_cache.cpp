@@ -17,6 +17,7 @@ DecodedImage DecodeFile(const std::wstring& path) {
     result.height = decoder->Info().height;
     result.animated = decoder->Info().animated;
     result.vector = decoder->Info().vector;
+    result.format = decoder->Info().format;
     auto image = std::make_shared<Image>();
     if (decoder->Decode(0, 0, *image, result.error)) result.image = std::move(image);
     return result;

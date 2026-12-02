@@ -34,6 +34,13 @@ public:
     bool HasFastScaledDecode() const override { return true; }
 
 protected:
+    std::vector<uint8_t> ExifData() override {
+        size_t n = 0;
+        const uint8_t* p = FindJpegExif(file_->data.get(), file_->size, n);
+        return p ? std::vector<uint8_t>(p, p + n) : std::vector<uint8_t>();
+    }
+
+protected:
     bool ReadHeader(std::wstring& error) override {
         tj_ = tj3Init(TJINIT_DECOMPRESS);
         if (!tj_ || tj3DecompressHeader(tj_, file_->data.get(), file_->size) != 0) {

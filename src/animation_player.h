@@ -20,9 +20,10 @@ public:
     AnimationPlayer(const AnimationPlayer&) = delete;
     AnimationPlayer& operator=(const AnimationPlayer&) = delete;
 
-    // 主线程：最早解码好的一帧；没有则返回 nullptr。指针在 Pop 之前有效。
-    const Image* Front(uint32_t& delayMs);
-    void Pop();
+    // 主线程：换到下一帧并返回它（直到下一次 Advance 前一直有效）；还没解码好则返回 nullptr。
+    const Image* Advance(uint32_t& delayMs);
+    // 正在显示的帧（复制到剪贴板等用）；还没有则返回 nullptr
+    const Image* Current();
     // 解码出错（第一帧就失败等），应停止播放
     bool Failed() const { return failed_; }
 
@@ -42,8 +43,9 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     Slot slots_[kSlots];
-    int head_ = 0;   // 下一个要显示的槽
-    int count_ = 0;  // 已解码、待显示的帧数
+    int head_ = 0;          // 正在显示的槽（showing_ 时），否则为下一个要显示的槽
+    int count_ = 0;         // 占用的槽数（含正在显示的那一帧）
+    bool showing_ = false;  // head_ 槽正在显示中，解码线程不能覆盖
     bool stop_ = false;
     std::atomic<bool> failed_{false};
     std::thread thread_;

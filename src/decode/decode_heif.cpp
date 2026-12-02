@@ -17,6 +17,15 @@ public:
     }
 
 protected:
+    std::vector<uint8_t> ExifData() override {
+        heif_item_id id = 0;
+        if (heif_image_handle_get_list_of_metadata_block_IDs(handle_, "Exif", &id, 1) < 1) return {};
+        const size_t size = heif_image_handle_get_metadata_size(handle_, id);
+        std::vector<uint8_t> raw(size);
+        if (!size || heif_image_handle_get_metadata(handle_, id, raw.data()).code != heif_error_Ok) return {};
+        return NormalizeExif(raw.data(), raw.size());
+    }
+protected:
     bool ReadHeader(std::wstring& error) override {
         static std::once_flag once;
         std::call_once(once, [] { heif_init(nullptr); });

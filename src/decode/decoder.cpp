@@ -124,6 +124,31 @@ std::unique_ptr<ImageDecoder> CreateDecoder(ImageFormat format) {
 
 }  // namespace
 
+const wchar_t* FormatName(ImageFormat f) {
+    switch (f) {
+        case ImageFormat::Jpeg: return L"JPEG";
+        case ImageFormat::Png:  return L"PNG";
+        case ImageFormat::Gif:  return L"GIF";
+        case ImageFormat::WebP: return L"WebP";
+        case ImageFormat::Avif: return L"AVIF";
+        case ImageFormat::Heif: return L"HEIF";
+        case ImageFormat::Jxl:  return L"JPEG XL";
+        case ImageFormat::Bmp:  return L"BMP";
+        case ImageFormat::Tiff: return L"TIFF";
+        case ImageFormat::Ico:  return L"ICO";
+        case ImageFormat::Jxr:  return L"JPEG XR";
+        case ImageFormat::Psd:  return L"PSD";
+        case ImageFormat::Svg:  return L"SVG";
+        case ImageFormat::Raw:  return L"RAW";
+        default:                return L"其他";
+    }
+}
+
+std::vector<MetaField> ImageDecoder::Metadata() {
+    const std::vector<uint8_t> exif = ExifData();
+    return ParseExifFields(exif.data(), exif.size());
+}
+
 bool EnsureImage(Image& image, uint32_t w, uint32_t h) {
     if (image && image.width == w && image.height == h) return true;
     return AllocateImage(image, w, h);

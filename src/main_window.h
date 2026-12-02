@@ -8,9 +8,11 @@
 
 #include "image.h"
 #include "animation_player.h"
+#include "clipboard.h"
 #include "image_cache.h"
 #include "layout.h"
 #include "renderer.h"
+#include "wallpaper.h"
 
 namespace picv {
 
@@ -28,7 +30,7 @@ public:
 
     // 启动时的第一张图：width/height 为原图尺寸（已转正）。
     void SetDocument(std::wstring path, uint32_t width, uint32_t height, std::wstring error,
-                     bool animated, bool vector);
+                     bool animated, bool vector, ImageFormat format);
     void SetPreview(Image preview);
     void SetImage(Image image);
 
@@ -86,6 +88,16 @@ private:
     void ScheduleVectorRender();
     void StartVectorRender();
 
+    // 信息面板、提示、复制、壁纸、打印（M4）
+    void ToggleInfo();
+    void RequestInfo();
+    void ShowToast(const std::wstring& text);
+    std::shared_ptr<const Image> CurrentFrameImage();
+    void CopyToClipboard();
+    void SetAsWallpaper();
+    void UndoWallpaper();
+    void PrintCurrent();
+
     HWND hwnd_ = nullptr;
     Renderer renderer_;
     bool gpuReady_ = false;
@@ -97,7 +109,13 @@ private:
     bool loading_ = false;
     bool animated_ = false;
     bool vector_ = false;
-    uint32_t vectorGeneration_ = 0;  // 用于丢弃过时的重新栅格化结果
+    ImageFormat format_ = ImageFormat::Unknown;
+
+    // 信息面板（I 键）、剪贴板、壁纸
+    bool infoVisible_ = false;
+    uint32_t infoGeneration_ = 0;
+    ClipboardSource clipboard_;
+    WallpaperManager wallpaper_;    uint32_t vectorGeneration_ = 0;  // 用于丢弃过时的重新栅格化结果
 
     // 视图：适合窗口，或手动缩放（zoom_ 为显示尺寸/原图尺寸，pan 为图片左上角在客户区的位置）
     bool fitMode_ = true;

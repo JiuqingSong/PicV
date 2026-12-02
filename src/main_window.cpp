@@ -9,10 +9,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 
 #include "decode/decoder.h"
+#include "decode/pixel_ops.h"
+#include "export.h"
 #include "folder.h"
+#include "print.h"
 #include "gdi_painter.h"
 #include "shell_ops.h"
 #include "timeline.h"
@@ -28,9 +32,71 @@ constexpr UINT WM_APP_IMAGE_DECODED = WM_APP + 2;
 constexpr UINT WM_APP_STARTUP_READY = WM_APP + 3;
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 4;  // 动画解码线程：有新帧了（或出错了）
 constexpr UINT WM_APP_VECTOR_RENDERED = WM_APP + 5;  // wParam：代次；lParam：Image*
+constexpr UINT WM_APP_INFO_READY = WM_APP + 6;       // wParam：代次；lParam：std::wstring*（面板文字）
+constexpr UINT WM_APP_WALLPAPER_READY = WM_APP + 7;  // lParam：std::wstring*（壁纸 JPEG 路径，失败为空）
+constexpr UINT WM_APP_PRINT_READY = WM_APP + 8;      // lParam：std::wstring*（要打印的文件，失败为空）
 constexpr UINT_PTR kNavBenchTimer = 1;
 constexpr UINT_PTR kAnimTimer = 2;
 constexpr UINT_PTR kVectorTimer = 3;
+constexpr UINT_PTR kToastTimer = 4;
+constexpr UINT kToastMs = 1500;
+
+// WM_COMMAND 命令（与快捷键等价；测试时也可直接发送）
+enum Command : WORD { kCmdCopy = 1001, kCmdWallpaper, kCmdUndoWallpaper, kCmdPrint, kCmdInfo };
+
+std::wstring FileNameOf(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+std::wstring FormatFileSize(uint64_t bytes) {
+    wchar_t buf[64];
+    if (bytes >= (1ull << 20)) {
+        swprintf_s(buf, L"%.1f MB", double(bytes) / (1 << 20));
+    } else if (bytes >= 1024) {
+        swprintf_s(buf, L"%.1f KB", double(bytes) / 1024);
+    } else {
+        swprintf_s(buf, L"%llu 字节", bytes);
+    }
+    return buf;
+}
+
+// 信息面板的文字（在后台线程中生成）：文件信息 + EXIF
+std::wstring BuildInfoText(const std::wstring& path) {
+    std::wstring text;
+    auto add = [&](const std::wstring& label, const std::wstring& value) {
+        if (value.empty()) return;
+        if (!text.empty()) text += L'\n';
+        text += label + L'\t' + value;
+    };
+    add(L"文件名", FileNameOf(path));
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+        add(L"文件大小", FormatFileSize((uint64_t(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow));
+        FILETIME local;
+        SYSTEMTIME st;
+        if (FileTimeToLocalFileTime(&fa.ftLastWriteTime, &local) && FileTimeToSystemTime(&local, &st)) {
+            wchar_t buf[64];
+            swprintf_s(buf, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                       st.wSecond);
+            add(L"修改时间", buf);
+        }
+    }
+    std::wstring error;
+    if (auto decoder = ImageDecoder::Open(path, error)) {
+        const ImageInfo& info = decoder->Info();
+        wchar_t dims[64];
+        swprintf_s(dims, L"%u × %u", info.width, info.height);
+        add(L"格式", std::wstring(FormatName(info.format)) + (info.animated ? L"（动画）" : L""));
+        add(L"尺寸", dims);
+        const std::vector<MetaField> fields = decoder->Metadata();
+        if (!fields.empty()) text += L'\n';  // 空一行再列 EXIF
+        for (const auto& f : fields) add(f.label, f.value);
+    } else {
+        add(L"错误", error);
+    }
+    return text;
+}
 
 // 缩放档位（显示尺寸 / 原图尺寸）
 constexpr float kZoomSteps[] = {1 / 64.f, 1 / 48.f, 1 / 32.f, 1 / 24.f, 1 / 16.f, 1 / 12.f, 1 / 8.f,
@@ -114,13 +180,14 @@ SIZE MainWindow::ClientSize() const {
 // 启动
 
 void MainWindow::SetDocument(std::wstring path, uint32_t width, uint32_t height,
-                             std::wstring error, bool animated, bool vector) {
+                             std::wstring error, bool animated, bool vector, ImageFormat format) {
     path_ = std::move(path);
     shownWidth_ = width;
     shownHeight_ = height;
     error_ = std::move(error);
     animated_ = animated;
     vector_ = vector;
+    format_ = format;
     UpdateTitle();
 }
 
@@ -204,6 +271,7 @@ void MainWindow::OnFolderListed(std::vector<std::wstring> files) {
         current.height = shownHeight_;
         current.animated = animated_;
         current.vector = vector_;
+        current.format = format_;
         current.error = error_;
         cache_->Put(path_, std::move(current));
     }
@@ -242,6 +310,7 @@ void MainWindow::Display(const DecodedImage& decoded) {
     shownHeight_ = decoded.height;
     animated_ = decoded.animated;
     vector_ = decoded.vector;
+    format_ = decoded.format;
     ++vectorGeneration_;  // 丢弃上一张图尚未完成的重新栅格化
     fitMode_ = true;      // 每张图都从"适合窗口"开始
     dragging_ = false;
@@ -250,6 +319,7 @@ void MainWindow::Display(const DecodedImage& decoded) {
     RenderGpu();
     UpdateTitle();
     StartAnimation();
+    if (infoVisible_) RequestInfo();
     if (navPending_) {
         wchar_t line[64];
         swprintf_s(line, L"%-4s %7.1f ms\n", navHit_ ? L"命中" : L"未命中", MsSince(navStart_));
@@ -332,6 +402,8 @@ void MainWindow::DeleteCurrent() {
         loading_ = false;
         shown_ = nullptr;
         renderer_.SetImage(nullptr);
+        ++infoGeneration_;
+        renderer_.SetInfoText(L"");
         RenderGpu();
         UpdateTitle();
         return;
@@ -381,10 +453,9 @@ void MainWindow::OnAnimationTick() {
         return;
     }
     uint32_t delay = 0;
-    const Image* frame = player_->Front(delay);
+    const Image* frame = player_->Advance(delay);
     if (!frame) return;  // 还没解码好：解码线程会投递 WM_APP_ANIM_FRAME
     renderer_.SetAnimationFrame(*frame);
-    player_->Pop();
     RenderGpu();
     // 按理想时间轴排下一帧；落后太多（如窗口被拖动阻塞）就重新对齐，不追帧
     nextFrameDueMs_ = now - nextFrameDueMs_ > 250 ? now + delay : nextFrameDueMs_ + delay;
@@ -548,6 +619,114 @@ void MainWindow::StartVectorRender() {
     }).detach();
 }
 
+// ---------------------------------------------------------------------------
+// 信息面板、提示、复制、壁纸、打印
+
+void MainWindow::ToggleInfo() {
+    infoVisible_ = !infoVisible_;
+    if (infoVisible_) {
+        RequestInfo();
+    } else {
+        ++infoGeneration_;  // 丢弃还在路上的结果
+        renderer_.SetInfoText(L"");
+        RenderGpu();
+    }
+}
+
+void MainWindow::RequestInfo() {
+    if (path_.empty()) return;
+    const uint32_t generation = ++infoGeneration_;
+    // 读文件、解析 EXIF 放到后台线程
+    std::thread([hwnd = hwnd_, path = path_, generation] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // TIFF 等经由 WIC
+        auto text = std::make_unique<std::wstring>(BuildInfoText(path));
+        if (PostMessageW(hwnd, WM_APP_INFO_READY, generation, reinterpret_cast<LPARAM>(text.get()))) {
+            text.release();
+        }
+        CoUninitialize();
+    }).detach();
+}
+
+void MainWindow::ShowToast(const std::wstring& text) {
+    renderer_.SetToast(text);
+    if (gpuReady_) RenderGpu();
+    SetTimer(hwnd_, kToastTimer, kToastMs, nullptr);
+}
+
+std::shared_ptr<const Image> MainWindow::CurrentFrameImage() {
+    // 动画播放中取当前帧（复制一份：解码线程会复用它的缓冲区）
+    if (player_) {
+        if (const Image* f = player_->Current()) {
+            auto copy = std::make_shared<Image>();
+            if (AllocateImage(*copy, f->width, f->height)) {
+                for (uint32_t y = 0; y < f->height; ++y) std::memcpy(copy->Row(y), f->Row(y), size_t(f->width) * 4);
+                copy->hasAlpha = f->hasAlpha;
+                copy->orientation = f->orientation;
+                return copy;
+            }
+        }
+    }
+    return shown_;
+}
+
+void MainWindow::CopyToClipboard() {
+    if (loading_ || path_.empty()) return;
+    if (clipboard_.Copy(hwnd_, CurrentFrameImage(), path_)) ShowToast(L"已复制到剪贴板");
+}
+
+void MainWindow::SetAsWallpaper() {
+    if (loading_) return;
+    std::shared_ptr<const Image> image = CurrentFrameImage();
+    if (!image) return;
+    ShowToast(L"正在设为桌面…");
+    // 转正并编码为 JPEG（系统壁纸不支持 WebP/AVIF 等，也不一定按 EXIF 方向转正）
+    std::thread([hwnd = hwnd_, image] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const std::wstring path =
+            AppDataDir(L"wallpaper") + L"\\wallpaper_" + std::to_wstring(GetTickCount64()) + L".jpg";
+        auto oriented = OrientedCopy(image);
+        auto result = oriented && SaveImage(oriented, ExportFormat::Jpeg, 0.95f, path)
+                          ? std::make_unique<std::wstring>(path)
+                          : nullptr;
+        if (PostMessageW(hwnd, WM_APP_WALLPAPER_READY, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+        CoUninitialize();
+    }).detach();
+}
+
+void MainWindow::UndoWallpaper() {
+    std::wstring error;
+    ShowToast(wallpaper_.Undo(error) ? L"已撤消桌面设置" : error);
+}
+
+void MainWindow::PrintCurrent() {
+    if (loading_ || path_.empty() || !shown_) return;
+    // "打印图片"向导只认系统能解码的格式；其他格式或需要转正的 JPEG 先导出成临时文件
+    const bool direct = format_ == ImageFormat::Png || format_ == ImageFormat::Bmp || format_ == ImageFormat::Gif ||
+                        format_ == ImageFormat::Tiff || (format_ == ImageFormat::Jpeg && shown_->orientation == 1);
+    if (direct) {
+        if (!ShowPrintWizard(path_)) ShowToast(L"无法打开打印向导");
+        return;
+    }
+    ShowToast(L"正在准备打印…");
+    std::wstring stem = FileNameOf(path_);
+    stem = stem.substr(0, stem.find_last_of(L'.'));
+    std::thread([hwnd = hwnd_, image = shown_, stem] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        const std::wstring dir = std::wstring(temp) + L"picv-print";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        const bool png = image->hasAlpha;
+        const std::wstring path = dir + L"\\" + stem + (png ? L".png" : L".jpg");
+        auto oriented = OrientedCopy(image);
+        auto result = oriented && SaveImage(oriented, png ? ExportFormat::Png : ExportFormat::Jpeg, 0.95f, path)
+                          ? std::make_unique<std::wstring>(path)
+                          : nullptr;
+        if (PostMessageW(hwnd, WM_APP_PRINT_READY, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+        CoUninitialize();
+    }).detach();
+}
+
 void MainWindow::RenderGpu() {
     renderer_.Render(CurrentPlacement());
 }
@@ -652,7 +831,35 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
-        case WM_KEYDOWN:
+        case WM_COMMAND:
+            // 别的线程/进程同步发来的命令：处理期间不能调用进程外的 COM（如壁纸设置），改为投递给自己再处理
+            if ((InSendMessageEx(nullptr) & (ISMEX_SEND | ISMEX_REPLIED)) == ISMEX_SEND) {
+                PostMessageW(hwnd_, WM_COMMAND, wp, lp);
+                return 0;
+            }
+            switch (LOWORD(wp)) {
+                case kCmdCopy: CopyToClipboard(); return 0;
+                case kCmdWallpaper: SetAsWallpaper(); return 0;
+                case kCmdUndoWallpaper: UndoWallpaper(); return 0;
+                case kCmdPrint: PrintCurrent(); return 0;
+                case kCmdInfo: ToggleInfo(); return 0;
+            }
+            break;
+        case WM_KEYDOWN: {
+            const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+            const bool shift = GetKeyState(VK_SHIFT) < 0;
+            if (ctrl) {
+                switch (wp) {
+                    case 'C': CopyToClipboard(); return 0;
+                    case 'W': shift ? UndoWallpaper() : SetAsWallpaper(); return 0;
+                    case 'P': PrintCurrent(); return 0;
+                }
+                break;
+            }
+            if (wp == 'I') {
+                ToggleInfo();
+                return 0;
+            }
             switch (wp) {
                 case VK_ESCAPE:
                     if (fullscreen_) {
@@ -685,8 +892,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
             }
             break;
+        }
         case WM_TIMER:
             if (wp == kNavBenchTimer) NavBenchStep();
+            if (wp == kToastTimer) {
+                KillTimer(hwnd_, kToastTimer);
+                renderer_.SetToast(L"");
+                RenderGpu();
+            }
             if (wp == kAnimTimer) {
                 KillTimer(hwnd_, kAnimTimer);
                 OnAnimationTick();
@@ -716,6 +929,46 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_APP_STARTUP_READY:
             if (auto fn = std::move(startupContinuation_)) fn();
+            return 0;
+        case WM_APP_INFO_READY: {
+            std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            if (UINT(wp) == infoGeneration_ && infoVisible_) {
+                renderer_.SetInfoText(std::move(*text));
+                RenderGpu();
+            }
+            return 0;
+        }
+        case WM_APP_WALLPAPER_READY: {
+            std::unique_ptr<std::wstring> path(reinterpret_cast<std::wstring*>(lp));
+            std::wstring error;
+            if (!path) {
+                ShowToast(L"无法生成壁纸图片");
+            } else if (wallpaper_.Set(*path, error)) {
+                ShowToast(L"已设为桌面（Ctrl+Shift+W 撤消）");
+            } else {
+                ShowToast(error);
+            }
+            return 0;
+        }
+        case WM_APP_PRINT_READY: {
+            std::unique_ptr<std::wstring> path(reinterpret_cast<std::wstring*>(lp));
+            if (!path || !ShowPrintWizard(*path)) {
+                ShowToast(L"无法打开打印向导");
+            } else {
+                renderer_.SetToast(L"");
+                RenderGpu();
+            }
+            return 0;
+        }
+        // 剪贴板延迟渲染
+        case WM_RENDERFORMAT:
+            clipboard_.RenderFormat(UINT(wp));
+            return 0;
+        case WM_RENDERALLFORMATS:
+            clipboard_.RenderAllFormats(hwnd_);
+            return 0;
+        case WM_DESTROYCLIPBOARD:
+            clipboard_.Release();
             return 0;
         case WM_DESTROY:
             StopAnimation();

@@ -32,6 +32,12 @@ public:
     }
 
 protected:
+    std::vector<uint8_t> ExifData() override {
+        spng_exif exif{};
+        if (spng_get_exif(ctx_, &exif) != 0 || !exif.data) return {};
+        return NormalizeExif(reinterpret_cast<const uint8_t*>(exif.data), exif.length);
+    }
+protected:
     bool ReadHeader(std::wstring& error) override {
         ctx_ = spng_ctx_new(0);
         spng_ihdr ihdr{};

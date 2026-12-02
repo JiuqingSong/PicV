@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
+
+#include "exif.h"
 
 #include "decoders.h"
 #include "pixel_ops.h"
@@ -41,6 +44,7 @@ protected:
             error = L"无法识别的 RAW 文件";
             return false;
         }
+        CaptureMetadata();
         const libraw_image_sizes_t& sizes = raw_->imgdata.sizes;
         const uint8_t flipOrientation = OrientationFromFlip(sizes.flip);
         const uint32_t rawLong = std::max<uint32_t>(sizes.width, sizes.height);
@@ -127,9 +131,57 @@ protected:
         return ok;
     }
 
+public:
+    // 大多数 RAW（CR2/NEF/ARW/DNG…）本身是 TIFF 结构，直接解析；否则用 LibRaw 解析出的字段
+    std::vector<MetaField> Metadata() override {
+        std::vector<uint8_t> tiff = NormalizeExif(file_->data.get(), std::min<size_t>(file_->size, 64u << 20));
+        std::vector<MetaField> fields = ParseExifFields(tiff.data(), tiff.size());
+        return fields.size() >= 3 ? fields : librawFields_;
+    }
+
 private:
+    void CaptureMetadata() {
+        const auto& d = raw_->imgdata;
+        auto add = [&](const wchar_t* label, std::wstring v) {
+            if (!v.empty()) librawFields_.push_back({label, std::move(v)});
+        };
+        auto widen = [](const char* s) { return std::wstring(s, s + std::strlen(s)); };
+        add(L"相机", widen(d.idata.make) + (d.idata.make[0] ? L" " : L"") + widen(d.idata.model));
+        add(L"镜头", widen(d.lens.Lens));
+        wchar_t buf[64];
+        if (d.other.timestamp > 0) {
+            tm t{};
+            const time_t ts = d.other.timestamp;
+            localtime_s(&t, &ts);
+            wcsftime(buf, 64, L"%Y-%m-%d %H:%M:%S", &t);
+            add(L"拍摄时间", buf);
+        }
+        if (d.other.shutter > 0) {
+            if (d.other.shutter < 1) {
+                swprintf_s(buf, L"1/%.0f 秒", 1.0 / d.other.shutter);
+            } else {
+                swprintf_s(buf, L"%.1f 秒", d.other.shutter);
+            }
+            add(L"快门", buf);
+        }
+        if (d.other.aperture > 0) {
+            swprintf_s(buf, L"f/%.1f", d.other.aperture);
+            add(L"光圈", buf);
+        }
+        if (d.other.iso_speed > 0) {
+            swprintf_s(buf, L"%.0f", d.other.iso_speed);
+            add(L"ISO", buf);
+        }
+        if (d.other.focal_len > 0) {
+            swprintf_s(buf, L"%.0f mm", d.other.focal_len);
+            add(L"焦距", buf);
+        }
+        add(L"作者", widen(d.other.artist));
+    }
+
     std::unique_ptr<LibRaw> raw_;
     std::unique_ptr<ImageDecoder> preview_;
+    std::vector<MetaField> librawFields_;
 };
 
 }  // namespace

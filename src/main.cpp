@@ -69,6 +69,7 @@ struct StartupDecode {
     uint32_t height = 0;
     bool animated = false;
     bool vector = false;
+    ImageFormat format = ImageFormat::Unknown;
     std::wstring error;
     Image preview;
     Image full;
@@ -112,6 +113,7 @@ void DecodeStartupImage(const std::wstring& path, std::shared_future<SIZE> clien
             out.height = info.height;
             out.animated = info.animated;
             out.vector = info.vector;
+            out.format = info.format;
         }
         const SIZE cs = clientSize.get();
         const Placement p = FitToWindow(info.width, info.height, float(cs.cx), float(cs.cy));
@@ -150,6 +152,22 @@ void DecodeStartupImage(const std::wstring& path, std::shared_future<SIZE> clien
     }
     out.cv.notify_all();
     CoUninitialize();
+}
+
+bool HasOtherVisibleWindows() {
+    bool found = false;
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == GetCurrentProcessId() && IsWindowVisible(hwnd)) {
+                *reinterpret_cast<bool*>(lp) = true;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&found));
+    return found;
 }
 
 }  // namespace
@@ -192,7 +210,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (decodeThread.joinable()) {
         decode.WaitPreview();
         std::lock_guard lock(decode.mutex);
-        window.SetDocument(opt.file, decode.width, decode.height, decode.error, decode.animated, decode.vector);
+        window.SetDocument(opt.file, decode.width, decode.height, decode.error, decode.animated, decode.vector, decode.format);
         window.SetPreview(std::move(decode.preview));
         if (decode.fullDone) window.SetImage(std::move(decode.full));
     }
@@ -202,7 +220,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     // 主线程不阻塞等待，立即进入消息循环，窗口从第一帧起就能响应。
     window.SetStartupContinuation([&] {
         if (decode.full) {
-            window.SetDocument(opt.file, decode.width, decode.height, decode.error, decode.animated, decode.vector);
+            window.SetDocument(opt.file, decode.width, decode.height, decode.error, decode.animated, decode.vector, decode.format);
             window.SetImage(std::move(decode.full));
         }
         if (!window.InitGpu(std::move(device))) {
@@ -224,6 +242,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         DispatchMessageW(&msg);
     }
     waiter.join();
+    // "打印图片"向导等窗口在本进程中打开：等它们都关闭后再退出，否则会被一并结束
+    while (HasOtherVisibleWindows()) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 200, QS_ALLINPUT);
+    }
     // 没有需要保存的状态。正常返回会触发显卡驱动等 DLL 的卸载清理，
     // 进程要多停留约 2 秒；直接结束进程即可。
     TerminateProcess(GetCurrentProcess(), UINT(msg.wParam));

@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "decode/decoder.h"
 #include "image.h"
 
 namespace picv {
@@ -21,6 +22,7 @@ struct DecodedImage {
     uint32_t height = 0;
     bool animated = false;  // image 为第一帧，播放时另行逐帧解码
     bool vector = false;    // 矢量图：放大时重新栅格化
+    ImageFormat format = ImageFormat::Unknown;
     std::wstring error;
 };
 

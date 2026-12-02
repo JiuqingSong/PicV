@@ -8,6 +8,7 @@
 
 #include "color.h"
 #include "decoders.h"
+#include "exif.h"
 #include "pixel_ops.h"
 
 namespace picv {
@@ -122,6 +123,8 @@ protected:
             if (!r.Has(size)) break;
             if (id == 1039) {
                 icc_.assign(r.d + r.pos, r.d + r.pos + size);
+            } else if (id == 1058) {  // EXIF
+                exif_ = NormalizeExif(r.d + r.pos, size);
             } else if (id == 1057 && size >= 5) {
                 hasMergedData = r.d[r.pos + 4] != 0;
             }
@@ -274,6 +277,10 @@ private:
     size_t imageData_ = 0;
     std::vector<uint8_t> palette_;
     std::vector<uint8_t> icc_;
+    std::vector<uint8_t> exif_;
+
+protected:
+    std::vector<uint8_t> ExifData() override { return exif_; }
 };
 
 }  // namespace

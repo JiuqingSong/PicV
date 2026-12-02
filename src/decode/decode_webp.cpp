@@ -78,6 +78,20 @@ public:
     }
 
 protected:
+    std::vector<uint8_t> ExifData() override {
+        std::vector<uint8_t> exif;
+        const WebPData data = {file_->data.get(), file_->size};
+        if (WebPDemuxer* demux = WebPDemux(&data)) {
+            WebPChunkIterator it;
+            if (WebPDemuxGetChunk(demux, "EXIF", 1, &it)) {
+                exif = NormalizeExif(it.chunk.bytes, it.chunk.size);
+                WebPDemuxReleaseChunkIterator(&it);
+            }
+            WebPDemuxDelete(demux);
+        }
+        return exif;
+    }
+protected:
     bool ReadHeader(std::wstring& error) override {
         WebPBitstreamFeatures f{};
         if (WebPGetFeatures(file_->data.get(), file_->size, &f) != VP8_STATUS_OK) {

@@ -18,21 +18,26 @@ AnimationPlayer::~AnimationPlayer() {
     thread_.join();
 }
 
-const Image* AnimationPlayer::Front(uint32_t& delayMs) {
-    std::lock_guard lock(mutex_);
-    if (count_ == 0) return nullptr;
-    delayMs = slots_[head_].delayMs;
-    return &slots_[head_].image;
-}
-
-void AnimationPlayer::Pop() {
+const Image* AnimationPlayer::Advance(uint32_t& delayMs) {
+    const Image* frame;
     {
         std::lock_guard lock(mutex_);
-        if (count_ == 0) return;
-        head_ = (head_ + 1) % kSlots;
-        --count_;
+        if (count_ - (showing_ ? 1 : 0) <= 0) return nullptr;  // 没有新帧：继续显示当前帧
+        if (showing_) {  // 释放正在显示的帧
+            head_ = (head_ + 1) % kSlots;
+            --count_;
+        }
+        showing_ = true;
+        delayMs = slots_[head_].delayMs;
+        frame = &slots_[head_].image;
     }
     cv_.notify_all();
+    return frame;
+}
+
+const Image* AnimationPlayer::Current() {
+    std::lock_guard lock(mutex_);
+    return showing_ ? &slots_[head_].image : nullptr;
 }
 
 void AnimationPlayer::Run() {
@@ -58,13 +63,13 @@ void AnimationPlayer::Run() {
             PostMessageW(notifyWindow_, notifyMessage_, 0, 0);
             return;
         }
-        bool wasEmpty;
+        bool hadNoNewFrame;
         {
             std::lock_guard lock(mutex_);
-            wasEmpty = count_ == 0;
+            hadNoNewFrame = count_ - (showing_ ? 1 : 0) == 0;
             ++count_;
         }
-        if (wasEmpty) PostMessageW(notifyWindow_, notifyMessage_, 0, 0);
+        if (hadNoNewFrame) PostMessageW(notifyWindow_, notifyMessage_, 0, 0);
     }
 }
 

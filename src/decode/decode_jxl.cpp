@@ -3,6 +3,7 @@
 #include <jxl/resizable_parallel_runner.h>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "decoders.h"
@@ -128,6 +129,28 @@ public:
     }
 
 protected:
+    // JXL 容器格式中的 "Exif" 盒（前 4 字节为到 TIFF 头的偏移）；裸码流没有 EXIF
+    std::vector<uint8_t> ExifData() override {
+        const uint8_t* d = file_->data.get();
+        const size_t n = file_->size;
+        size_t pos = 0;
+        while (pos + 8 <= n) {
+            uint64_t size = (uint64_t(d[pos]) << 24) | (d[pos + 1] << 16) | (d[pos + 2] << 8) | d[pos + 3];
+            size_t header = 8;
+            if (size == 1 && pos + 16 <= n) {  // 64 位长度
+                size = 0;
+                for (int i = 0; i < 8; ++i) size = (size << 8) | d[pos + 8 + i];
+                header = 16;
+            } else if (size == 0) {  // 到文件末尾
+                size = n - pos;
+            }
+            if (size < header || size > n - pos) break;
+            if (std::memcmp(d + pos + 4, "Exif", 4) == 0) return NormalizeExif(d + pos + header, size_t(size) - header);
+            pos += size_t(size);
+        }
+        return {};
+    }
+
     bool ReadHeader(std::wstring& error) override {
         JxlDecoder* dec = JxlDecoderCreate(nullptr);
         bool ok = dec && JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO) == JXL_DEC_SUCCESS &&

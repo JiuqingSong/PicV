@@ -37,6 +37,12 @@ bool FormatHasAlpha(IWICImagingFactory* factory, const WICPixelFormatGUID& forma
 // BMP、TIFF、ICO、JPEG XR 等交给系统 WIC；认不出的格式也交给它（系统可能装了相应的编解码器）。
 class WicDecoder : public ImageDecoder {
 protected:
+    // TIFF 文件本身就是 EXIF 的格式（IFD0 中含相机信息等）
+    std::vector<uint8_t> ExifData() override {
+        if (info_.format != ImageFormat::Tiff) return {};
+        return NormalizeExif(file_->data.get(), file_->size);
+    }
+
     bool ReadHeader(std::wstring& error) override {
         IWICImagingFactory* factory = Factory();
         ComPtr<IWICStream> stream;

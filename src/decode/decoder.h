@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../image.h"
+#include "exif.h"
 
 namespace picv {
 
@@ -14,6 +15,9 @@ constexpr uint64_t kMaxDecodePixels = 400'000'000;
 constexpr uint32_t kMaxRasterDim = 16384;
 
 enum class ImageFormat { Unknown, Jpeg, Png, Gif, WebP, Avif, Heif, Jxl, Bmp, Tiff, Ico, Jxr, Psd, Svg, Raw };
+
+// 格式名称（显示用），如 "JPEG"
+const wchar_t* FormatName(ImageFormat format);
 
 struct ImageInfo {
     ImageFormat format = ImageFormat::Unknown;
@@ -79,6 +83,9 @@ public:
     // 动画：返回逐帧解码器（独立于本对象，可在其他线程使用）；不是动画或不支持时返回空。
     virtual std::unique_ptr<AnimationDecoder> OpenAnimation() { return nullptr; }
 
+    // 元数据（信息面板用）：默认解析 ExifData() 返回的 EXIF 块
+    virtual std::vector<MetaField> Metadata();
+
     // 矢量图（SVG）：按指定尺寸重新栅格化，放大时保持清晰。非矢量图返回 false。
     virtual bool RenderVector(uint32_t w, uint32_t h, Image& out, std::wstring& error) {
         (void)w, (void)h, (void)out, (void)error;
@@ -90,6 +97,9 @@ protected:
     virtual bool ReadHeader(std::wstring& error) = 0;
     // 解码第一帧。boxW/boxH 是未转正方向上的尺寸提示（0 = 不限），可以返回更大的图。
     virtual bool DecodeFrame(uint32_t boxW, uint32_t boxH, RawFrame& out, std::wstring& error) = 0;
+
+    // 文件中的 EXIF 数据（从 TIFF 头开始）；没有则为空。
+    virtual std::vector<uint8_t> ExifData() { return {}; }
 
     // 在子类中设置未转正的尺寸，自动按 orientation_ 换算 info_ 的宽高。
     void SetStoredSize(uint32_t w, uint32_t h);

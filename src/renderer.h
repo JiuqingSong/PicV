@@ -2,10 +2,12 @@
 #include <windows.h>
 #include <d2d1_3.h>
 #include <d3d11.h>
+#include <dwrite.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "image.h"
@@ -30,6 +32,9 @@ public:
     // 动画：显示这一帧（代替静态图片），直到 ClearAnimationFrame。
     void SetAnimationFrame(const Image& frame);
     void ClearAnimationFrame();
+    // 叠加在图片上的文字：信息面板（左上角，每行 "标签\t值"）和底部的简短提示。空字符串表示不显示。
+    void SetInfoText(std::wstring text);
+    void SetToast(std::wstring text);
     // place：整张图（转正后）在客户区中的位置；place.w 为 0 表示没有图片。
     void Render(const Placement& place);
 
@@ -50,6 +55,8 @@ private:
     const GpuImage* GetGpuImage(const std::shared_ptr<const Image>& image);
     void DrawImage(const Image& meta, ID2D1Bitmap1* bitmap, ID2D1ImageSourceFromWic* tiled,
                    const Placement& place);
+    void DrawOverlays();
+    bool EnsureTextResources();
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
@@ -69,6 +76,17 @@ private:
     ComPtr<ID2D1Bitmap1> target_;
     ComPtr<ID2D1BitmapBrush1> checker_;
     UINT32 maxBitmapSize_ = 16384;
+
+    // 文字叠加层（DirectWrite 在第一次需要时才加载）
+    std::wstring infoText_;
+    std::wstring toastText_;
+    ComPtr<IDWriteFactory> dwrite_;
+    ComPtr<IDWriteTextFormat> infoFormat_;
+    ComPtr<IDWriteTextFormat> toastFormat_;
+    ComPtr<IDWriteTextLayout> infoLayout_;
+    ComPtr<ID2D1SolidColorBrush> textBrush_;
+    ComPtr<ID2D1SolidColorBrush> panelBrush_;
+    UINT textDpi_ = 0;  // 文字资源按此 DPI 创建
 };
 
 }  // namespace picv

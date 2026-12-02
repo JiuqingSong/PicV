@@ -119,6 +119,11 @@ public:
     }
 
 protected:
+    std::vector<uint8_t> ExifData() override {
+        const avifRWData& exif = dec_->image->exif;
+        return exif.size ? NormalizeExif(exif.data, exif.size) : std::vector<uint8_t>();
+    }
+protected:
     bool ReadHeader(std::wstring& error) override {
         dec_ = CreateAvifDecoder(*file_);
         if (!dec_) {

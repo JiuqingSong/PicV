@@ -3,9 +3,11 @@
 #include <wincodec.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "theme.h"
+#include "wic_source.h"
 
 namespace picv {
 namespace {
@@ -14,62 +16,6 @@ D2D1_COLOR_F ToColorF(uint32_t bgra) {
     return {((bgra >> 16) & 0xFF) / 255.f, ((bgra >> 8) & 0xFF) / 255.f, (bgra & 0xFF) / 255.f,
             1.f};
 }
-
-// 把我们的位图包装成 WIC 位图源（不复制像素），供 D2D 对大图分块按需读取。
-class ImageWicSource : public IWICBitmapSource {
-public:
-    explicit ImageWicSource(std::shared_ptr<const Image> image) : image_(std::move(image)) {}
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(IWICBitmapSource)) {
-            *out = static_cast<IWICBitmapSource*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const ULONG n = InterlockedDecrement(&ref_);
-        if (n == 0) delete this;
-        return n;
-    }
-    HRESULT STDMETHODCALLTYPE GetSize(UINT* w, UINT* h) override {
-        *w = image_->width;
-        *h = image_->height;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetPixelFormat(WICPixelFormatGUID* format) override {
-        *format = GUID_WICPixelFormat32bppPBGRA;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetResolution(double* x, double* y) override {
-        *x = *y = 96.0;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE CopyPalette(IWICPalette*) override { return WINCODEC_ERR_PALETTEUNAVAILABLE; }
-    HRESULT STDMETHODCALLTYPE CopyPixels(const WICRect* rc, UINT stride, UINT size, BYTE* buffer) override {
-        WICRect r = rc ? *rc : WICRect{0, 0, INT(image_->width), INT(image_->height)};
-        if (r.X < 0 || r.Y < 0 || r.Width < 0 || r.Height < 0 || UINT(r.X + r.Width) > image_->width ||
-            UINT(r.Y + r.Height) > image_->height) {
-            return E_INVALIDARG;
-        }
-        const size_t rowBytes = size_t(r.Width) * 4;
-        if (r.Height > 0 && (stride < rowBytes || size_t(stride) * (r.Height - 1) + rowBytes > size)) {
-            return E_INVALIDARG;
-        }
-        for (INT y = 0; y < r.Height; ++y) {
-            std::memcpy(buffer + size_t(y) * stride, image_->Row(UINT(r.Y + y)) + size_t(r.X) * 4, rowBytes);
-        }
-        return S_OK;
-    }
-
-private:
-    virtual ~ImageWicSource() = default;
-    LONG ref_ = 1;
-    std::shared_ptr<const Image> image_;
-};
 
 // EXIF 方向的变换：把 (0,0)-(w0,h0) 中按文件方向存放的图转正
 D2D1::Matrix3x2F OrientationTransform(uint8_t orientation, float w0, float h0) {
@@ -177,6 +123,8 @@ void Renderer::DiscardDevice() {
     if (dc_) dc_->SetTarget(nullptr);
     gpuCache_.clear();
     animBitmap_.Reset();  // 下一帧到来时重建
+    textBrush_.Reset();
+    panelBrush_.Reset();
     checker_.Reset();
     target_.Reset();
     dc2_.Reset();
@@ -275,7 +223,7 @@ const Renderer::GpuImage* Renderer::GetGpuImage(const std::shared_ptr<const Imag
         // 超过显卡纹理上限：交给 D2D 的图像源分块处理
         if (!dc2_) return nullptr;
         ComPtr<IWICBitmapSource> source;
-        source.Attach(new ImageWicSource(image));
+        source.Attach(new ImageWicSource(image, GUID_WICPixelFormat32bppPBGRA));
         if (FAILED(dc2_->CreateImageSourceFromWic(source.Get(), D2D1_IMAGE_SOURCE_LOADING_OPTIONS_CACHE_ON_DEMAND,
                                                   D2D1_ALPHA_MODE_PREMULTIPLIED, &entry.tiled))) {
             return nullptr;
@@ -315,6 +263,78 @@ void Renderer::DrawImage(const Image& meta, ID2D1Bitmap1* bitmap, ID2D1ImageSour
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
 }
 
+void Renderer::SetInfoText(std::wstring text) {
+    if (text != infoText_) {
+        infoText_ = std::move(text);
+        infoLayout_.Reset();
+    }
+}
+
+void Renderer::SetToast(std::wstring text) {
+    toastText_ = std::move(text);
+}
+
+bool Renderer::EnsureTextResources() {
+    if (!dwrite_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                               reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
+        return false;
+    }
+    if (textDpi_ != dpi_ || !infoFormat_ || !toastFormat_) {
+        const float s = dpi_ / 96.f;
+        infoFormat_.Reset();
+        toastFormat_.Reset();
+        infoLayout_.Reset();
+        if (FAILED(dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.f * s,
+                                             L"zh-CN", &infoFormat_)) ||
+            FAILED(dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 16.f * s,
+                                             L"zh-CN", &toastFormat_))) {
+            return false;
+        }
+        infoFormat_->SetIncrementalTabStop(84.f * s);  // 标签列宽：4 个汉字 + 间距
+        toastFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        textDpi_ = dpi_;
+    }
+    if (!textBrush_) dc_->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &textBrush_);
+    if (!panelBrush_) dc_->CreateSolidColorBrush(D2D1::ColorF(0.f, 0.f, 0.f, 0.7f), &panelBrush_);
+    return textBrush_ && panelBrush_;
+}
+
+void Renderer::DrawOverlays() {
+    if ((infoText_.empty() && toastText_.empty()) || !EnsureTextResources()) return;
+    const float s = dpi_ / 96.f;
+    const float margin = 16.f * s, pad = 12.f * s, radius = 6.f * s;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    if (!infoText_.empty()) {
+        if (!infoLayout_) {
+            dwrite_->CreateTextLayout(infoText_.c_str(), UINT32(infoText_.size()), infoFormat_.Get(), 560.f * s,
+                                      100000.f, &infoLayout_);
+        }
+        DWRITE_TEXT_METRICS m{};
+        if (infoLayout_ && SUCCEEDED(infoLayout_->GetMetrics(&m))) {
+            const D2D1_RECT_F box = D2D1::RectF(margin, margin, margin + m.widthIncludingTrailingWhitespace + 2 * pad,
+                                                margin + m.height + 2 * pad);
+            dc_->FillRoundedRectangle(D2D1::RoundedRect(box, radius, radius), panelBrush_.Get());
+            dc_->DrawTextLayout(D2D1::Point2F(margin + pad, margin + pad), infoLayout_.Get(), textBrush_.Get());
+        }
+    }
+    if (!toastText_.empty()) {  // 底部居中的简短提示
+        ComPtr<IDWriteTextLayout> layout;
+        DWRITE_TEXT_METRICS m{};
+        if (SUCCEEDED(dwrite_->CreateTextLayout(toastText_.c_str(), UINT32(toastText_.size()), toastFormat_.Get(),
+                                                float(rc.right), 1000.f, &layout)) &&
+            SUCCEEDED(layout->GetMetrics(&m))) {
+            const float w = m.width + 4 * pad, h = m.height + 2 * pad;
+            const float x = std::floor((rc.right - w) / 2), y = rc.bottom - h - 48.f * s;
+            dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), radius, radius),
+                                      panelBrush_.Get());
+            dc_->DrawTextLayout(D2D1::Point2F(x + 2 * pad - m.left, y + pad), layout.Get(), textBrush_.Get());
+        }
+    }
+}
+
 void Renderer::Render(const Placement& place) {
     if (!dc_ && !CreateDevice()) return;
     if (!target_ && !CreateTarget()) return;
@@ -329,6 +349,7 @@ void Renderer::Render(const Placement& place) {
             DrawImage(*image_, gpu->bitmap.Get(), gpu->tiled.Get(), place);
         }
     }
+    DrawOverlays();
     HRESULT hr = dc_->EndDraw();
     if (SUCCEEDED(hr)) hr = swapChain_->Present(1, 0);
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED ||

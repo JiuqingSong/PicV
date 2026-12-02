@@ -44,6 +44,23 @@ void Premultiply(Image& image) {
     }
 }
 
+void Unpremultiply(Image& image) {
+    for (uint32_t y = 0; y < image.height; ++y) {
+        uint8_t* p = image.Row(y);
+        for (uint32_t x = 0; x < image.width; ++x, p += 4) {
+            const uint32_t a = p[3];
+            if (a == 255) continue;
+            if (a == 0) {
+                p[0] = p[1] = p[2] = 0;
+                continue;
+            }
+            p[0] = uint8_t(std::min(255u, (p[0] * 255 + a / 2) / a));
+            p[1] = uint8_t(std::min(255u, (p[1] * 255 + a / 2) / a));
+            p[2] = uint8_t(std::min(255u, (p[2] * 255 + a / 2) / a));
+        }
+    }
+}
+
 bool ResizeImage(const Image& src, uint32_t w, uint32_t h, Image& dst, bool fast) {
     Image out;
     if (!AllocateImage(out, w, h)) return false;
