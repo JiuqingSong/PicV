@@ -51,7 +51,20 @@ constexpr UINT_PTR kToastTimer = 4;
 constexpr UINT kToastMs = 1500;
 
 // WM_COMMAND 命令（与快捷键等价；测试时也可直接发送）
-enum Command : WORD { kCmdCopy = 1001, kCmdWallpaper, kCmdUndoWallpaper, kCmdPrint, kCmdInfo };
+enum Command : WORD {
+    kCmdCopy = 1001,
+    kCmdWallpaper,
+    kCmdUndoWallpaper,
+    kCmdPrint,
+    kCmdInfo,
+    kCmdPrev,
+    kCmdNext,
+    kCmdZoomIn,
+    kCmdZoomOut,
+    kCmdFitActual,
+    kCmdFullscreen,
+    kCmdDelete,
+};
 
 std::wstring FileNameOf(const std::wstring& path) {
     const size_t slash = path.find_last_of(L"\\/");
@@ -653,11 +666,33 @@ void MainWindow::ToggleFitActualSize(POINT anchor) {
 }
 
 void MainWindow::ShowContextMenu(POINT screenPt) {
+    // 菜单项文字中 \t 后面是快捷键（右对齐显示）
+    auto state = [](bool enabled, bool checked = false) {
+        return UINT(MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED) | (checked ? MF_CHECKED : MF_UNCHECKED));
+    };
+    const bool hasImage = shown_ && !loading_ && !path_.empty();
+    const bool canPrev = !files_.empty() && index_ > 0;
+    const bool canNext = !files_.empty() && index_ + 1 < files_.size();
+    const float scale = CurrentPlacement().scale;
     HMENU menu = CreatePopupMenu();
-    const UINT enabled = (path_.empty() || loading_) ? MF_GRAYED : MF_ENABLED;
-    AppendMenuW(menu, MF_STRING | enabled, kCmdWallpaper, L"设为桌面");
-    AppendMenuW(menu, MF_STRING | (wallpaper_.CanUndo() ? MF_ENABLED : MF_GRAYED), kCmdUndoWallpaper,
-                L"撤消设为桌面");
+    AppendMenuW(menu, state(canPrev), kCmdPrev, L"上一张\t← / PageUp / 滚轮上");
+    AppendMenuW(menu, state(canNext), kCmdNext, L"下一张\t→ / PageDown / 滚轮下");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, state(hasImage && scale < kZoomSteps[std::size(kZoomSteps) - 1]), kCmdZoomIn,
+                L"放大\t+ / Ctrl+滚轮上");
+    AppendMenuW(menu, state(hasImage && scale > kZoomSteps[0]), kCmdZoomOut, L"缩小\t- / Ctrl+滚轮下");
+    AppendMenuW(menu, state(hasImage && !(fitMode_ && scale == 1.f)), kCmdFitActual,
+                fitMode_ ? L"原始大小 (100%)\t* / 鼠标中键" : L"适合窗口\t* / 鼠标中键");
+    AppendMenuW(menu, state(true, fullscreen_), kCmdFullscreen, L"全屏\tF");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, state(hasImage), kCmdCopy, L"复制\tCtrl+C");
+    AppendMenuW(menu, state(hasImage), kCmdPrint, L"打印…\tCtrl+P");
+    AppendMenuW(menu, state(!path_.empty(), infoVisible_), kCmdInfo, L"图片信息\tI");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, state(hasImage), kCmdWallpaper, L"设为桌面");
+    AppendMenuW(menu, state(wallpaper_.CanUndo()), kCmdUndoWallpaper, L"撤消设为桌面");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, state(!files_.empty()), kCmdDelete, L"删除（移到回收站）\tDelete");
     // 用键盘菜单键打开时（坐标为 -1,-1）显示在窗口中心
     if (screenPt.x == -1 && screenPt.y == -1) {
         const SIZE cs = ClientSize();
@@ -964,6 +999,22 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 case kCmdUndoWallpaper: UndoWallpaper(); return 0;
                 case kCmdPrint: PrintCurrent(); return 0;
                 case kCmdInfo: ToggleInfo(); return 0;
+                case kCmdPrev: Navigate(-1); return 0;
+                case kCmdNext: Navigate(1); return 0;
+                case kCmdFullscreen: ToggleFullscreen(); return 0;
+                case kCmdDelete: DeleteCurrent(); return 0;
+                case kCmdZoomIn:
+                case kCmdZoomOut:
+                case kCmdFitActual: {
+                    const SIZE cs = ClientSize();
+                    const POINT center{cs.cx / 2, cs.cy / 2};
+                    if (LOWORD(wp) == kCmdFitActual) {
+                        ToggleFitActualSize(center);
+                    } else {
+                        ZoomStep(LOWORD(wp) == kCmdZoomIn ? 1 : -1, center);
+                    }
+                    return 0;
+                }
             }
             break;
         case WM_KEYDOWN: {
