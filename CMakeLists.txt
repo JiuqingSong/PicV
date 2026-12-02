@@ -13,7 +13,7 @@ endif()
 set(VCPKG_TARGET_TRIPLET x64-windows-static CACHE STRING "")
 set(VCPKG_INSTALLED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg_installed" CACHE STRING "")
 
-project(picv LANGUAGES C CXX)
+project(picv VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,7 +78,8 @@ add_executable(picv WIN32
     src/picv.rc
 )
 
-target_compile_definitions(picv PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(picv PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    PICV_VERSION="${PROJECT_VERSION}")
 target_compile_options(picv PRIVATE /utf-8 /W4 /permissive-)
 # DirectWrite 只在显示信息面板/提示时才用到：延迟加载，不拖慢启动
 target_link_options(picv PRIVATE /DELAYLOAD:dwrite.dll)

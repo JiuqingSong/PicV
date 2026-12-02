@@ -29,7 +29,7 @@ struct Options {
     UINT navBenchInterval = 400;
     bool registerApp = false;    // --register：登记文件关联
     bool unregisterApp = false;  // --unregister：取消文件关联
-    bool quiet = false;          // --quiet：注册/注销时不显示提示
+    bool quiet = false;          // --quiet：注册/注销时不输出结果
     std::wstring probeDir;  // --probe <dir> <files...>：测试解码
     std::vector<std::wstring> probeFiles;
 };
@@ -187,8 +187,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     const Options opt = ParseCommandLine();
     if (!opt.probeDir.empty()) return RunProbe(opt.probeDir, opt.probeFiles);
     if (opt.registerApp || opt.unregisterApp) {
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // ShellExecute 打开设置页需要
-        return RegisterFileAssociations(opt.unregisterApp, opt.quiet);
+        return RegisterFromCommandLine(opt.unregisterApp, opt.quiet);
     }
 
     // 三件事并行：GPU 设备创建（最慢，约 100 ms）、解码、窗口创建

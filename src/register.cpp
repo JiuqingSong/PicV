@@ -83,18 +83,62 @@ std::wstring RegisteredExePath() {
     return cmd;
 }
 
-int RegisterFileAssociations(bool unregister, bool quiet, HWND owner) {
+namespace {
+
+// 把一行文字写到启动本进程的命令行窗口（picv 是窗口程序，默认没有控制台）。
+// 输出被重定向到文件或管道时写 UTF-8；没有父控制台也没有重定向时什么也不做。
+void WriteConsoleLine(const std::wstring& text) {
+    const bool attached = AttachConsole(ATTACH_PARENT_PROCESS) != FALSE;
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return;
+    // 程序不会等命令行窗口打印完提示符，先换行，避免和提示符挤在同一行
+    DWORD written = 0;
+    if (attached && GetFileType(out) == FILE_TYPE_CHAR) {
+        const std::wstring line = L"\r\n" + text + L"\r\n";
+        if (WriteConsoleW(out, line.c_str(), DWORD(line.size()), &written, nullptr)) return;
+    }
+    const std::wstring line = text + L"\r\n";
+    const int n = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), int(line.size()), nullptr, 0, nullptr, nullptr);
+    std::string utf8(size_t(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, line.c_str(), int(line.size()), utf8.data(), n, nullptr, nullptr);
+    WriteFile(out, utf8.data(), DWORD(utf8.size()), &written, nullptr);
+}
+
+std::wstring ExePath() {
     wchar_t exe[MAX_PATH * 4];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    return exe;
+}
+
+}  // namespace
+
+int RegisterFromCommandLine(bool unregister, bool quiet) {
     if (unregister) {
         Unregister();
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-        if (!quiet) MessageBoxW(owner, L"已取消 picv 的文件关联。", kAppName, MB_ICONINFORMATION);
+        if (!quiet) WriteConsoleLine(L"picv：已取消文件关联。");
         return 0;
     }
+    const std::wstring exe = ExePath();
     const bool ok = Register(exe);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-    if (quiet) return ok ? 0 : 1;
+    if (!quiet) {
+        WriteConsoleLine(ok ? L"picv：已注册 " + exe + L"（" + std::to_wstring(SupportedExtensions().size()) +
+                                  L" 种扩展名）。"
+                            : std::wstring(L"picv：写入注册表失败。"));
+    }
+    return ok ? 0 : 1;
+}
+
+int RegisterFileAssociations(bool unregister, HWND owner) {
+    if (unregister) {
+        Unregister();
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+        MessageBoxW(owner, L"已取消 picv 的文件关联。", kAppName, MB_ICONINFORMATION);
+        return 0;
+    }
+    const bool ok = Register(ExePath());
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     if (!ok) {
         MessageBoxW(owner, L"写入注册表失败。", kAppName, MB_ICONERROR);
         return 1;

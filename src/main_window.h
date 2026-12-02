@@ -109,6 +109,7 @@ private:
     void UndoWallpaper();
     void PrintCurrent();
     void SaveAs();  // 另存为（M5）
+    void ShowAbout();
 
     HWND hwnd_ = nullptr;
     Renderer renderer_;

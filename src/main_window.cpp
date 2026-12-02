@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 #include <timeapi.h>
 
+#include <commctrl.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
@@ -31,6 +32,10 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"picv.MainWindow";
 constexpr wchar_t kAppName[] = L"picv";
+constexpr wchar_t kGithubUrl[] = L"https://github.com/JiuqingSong/PicV";
+#define PICV_WIDEN2(s) L##s
+#define PICV_WIDEN(s) PICV_WIDEN2(s)
+#define PICV_VERSION_W PICV_WIDEN(PICV_VERSION)  // PICV_VERSION 由 CMakeLists.txt 的 project(VERSION) 定义
 
 constexpr UINT WM_APP_FOLDER_LISTED = WM_APP + 1;  // lParam: std::vector<std::wstring>*
 constexpr UINT WM_APP_IMAGE_DECODED = WM_APP + 2;
@@ -81,6 +86,7 @@ enum Command : WORD {
     kCmdRegisteredInfo,  // 子菜单中显示注册状态的灰色说明行
     kCmdFirst,
     kCmdLast,
+    kCmdAbout,
 };
 
 std::wstring FileNameOf(const std::wstring& path) {
@@ -751,6 +757,7 @@ void MainWindow::ShowContextMenu(POINT screenPt) {
                     : L"改为注册当前这个 picv…");
     AppendMenuW(assoc, state(!registered.empty()), kCmdUnregister, L"取消注册");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(assoc), L"文件关联");
+    AppendMenuW(menu, state(true), kCmdAbout, L"关于");
     // 用键盘菜单键打开时（坐标为 -1,-1）显示在窗口中心
     if (screenPt.x == -1 && screenPt.y == -1) {
         const SIZE cs = ClientSize();
@@ -929,6 +936,39 @@ void MainWindow::PrintCurrent() {
         if (PostMessageW(hwnd, WM_APP_PRINT_READY, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
         CoUninitialize();
     }).detach();
+}
+
+void MainWindow::ShowAbout() {
+    // 生成日期取 exe 文件头中链接器写入的时间戳：每次链接都会更新，不依赖哪个源文件被重新编译
+    const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    // 秒数（自 1970-01-01 UTC）→ FILETIME（100 ns，自 1601-01-01）→ 本地日期
+    const ULONGLONG ticks = (ULONGLONG(nt->FileHeader.TimeDateStamp) + 11644473600ULL) * 10000000ULL;
+    FILETIME utc{DWORD(ticks), DWORD(ticks >> 32)}, local;
+    SYSTEMTIME st{};
+    FileTimeToLocalFileTime(&utc, &local);
+    FileTimeToSystemTime(&local, &st);
+    wchar_t content[256];
+    swprintf_s(content, L"版本：%s\n生成日期：%04u-%02u-%02u\nGitHub：<a href=\"%s\">%s</a>", PICV_VERSION_W,
+               st.wYear, st.wMonth, st.wDay, kGithubUrl, kGithubUrl);
+
+    TASKDIALOGCONFIG config{sizeof(config)};
+    config.hwndParent = hwnd_;
+    config.hInstance = GetModuleHandleW(nullptr);
+    config.dwFlags = TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.dwCommonButtons = TDCBF_OK_BUTTON;
+    config.pszWindowTitle = L"关于 PicV";
+    config.pszMainIcon = MAKEINTRESOURCEW(IDI_APP);
+    config.pszMainInstruction = L"PicV";
+    config.pszContent = content;
+    config.pfCallback = [](HWND, UINT msg, WPARAM, LPARAM lp, LONG_PTR) -> HRESULT {
+        if (msg == TDN_HYPERLINK_CLICKED) {
+            ShellExecuteW(nullptr, L"open", reinterpret_cast<const wchar_t*>(lp), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return S_OK;
+    };
+    TaskDialogIndirect(&config, nullptr, nullptr, nullptr);
 }
 
 void MainWindow::SaveAs() {
@@ -1116,8 +1156,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 case kCmdFullscreen: ToggleFullscreen(); return 0;
                 case kCmdDelete: DeleteCurrent(); return 0;
                 case kCmdSaveAs: SaveAs(); return 0;
-                case kCmdRegister: RegisterFileAssociations(false, false, hwnd_); return 0;
-                case kCmdUnregister: RegisterFileAssociations(true, false, hwnd_); return 0;
+                case kCmdRegister: RegisterFileAssociations(false, hwnd_); return 0;
+                case kCmdUnregister: RegisterFileAssociations(true, hwnd_); return 0;
+                case kCmdAbout: ShowAbout(); return 0;
                 case kCmdZoomIn:
                 case kCmdZoomOut:
                 case kCmdFitActual: {
