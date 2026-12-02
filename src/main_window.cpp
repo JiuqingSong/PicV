@@ -79,6 +79,8 @@ enum Command : WORD {
     kCmdRegister,
     kCmdUnregister,
     kCmdRegisteredInfo,  // 子菜单中显示注册状态的灰色说明行
+    kCmdFirst,
+    kCmdLast,
 };
 
 std::wstring FileNameOf(const std::wstring& path) {
@@ -395,6 +397,15 @@ void MainWindow::Navigate(int delta) {
     ShowCurrent();
 }
 
+void MainWindow::GoTo(size_t index, int direction) {
+    if (files_.empty()) return;
+    index = std::min(index, files_.size() - 1);
+    if (index == index_) return;
+    index_ = index;
+    direction_ = direction;  // 预读方向：跳到第一张后往后看，跳到最后一张后往前看
+    ShowCurrent();
+}
+
 void MainWindow::ShowCurrent() {
     StopAnimation();
     path_ = files_[index_];
@@ -699,6 +710,8 @@ void MainWindow::ShowContextMenu(POINT screenPt) {
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, state(canPrev), kCmdPrev, L"上一张\t← / PageUp / 滚轮上");
     AppendMenuW(menu, state(canNext), kCmdNext, L"下一张\t→ / PageDown / 滚轮下");
+    AppendMenuW(menu, state(canPrev), kCmdFirst, L"第一张\tHome");
+    AppendMenuW(menu, state(canNext), kCmdLast, L"最后一张\tEnd");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, state(hasImage && scale < kZoomSteps[std::size(kZoomSteps) - 1]), kCmdZoomIn,
                 L"放大\t+ / Ctrl+滚轮上");
@@ -1098,6 +1111,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 case kCmdInfo: ToggleInfo(); return 0;
                 case kCmdPrev: Navigate(-1); return 0;
                 case kCmdNext: Navigate(1); return 0;
+                case kCmdFirst: GoTo(0, 1); return 0;
+                case kCmdLast: GoTo(files_.empty() ? 0 : files_.size() - 1, -1); return 0;
                 case kCmdFullscreen: ToggleFullscreen(); return 0;
                 case kCmdDelete: DeleteCurrent(); return 0;
                 case kCmdSaveAs: SaveAs(); return 0;
@@ -1163,6 +1178,12 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 case VK_RIGHT:
                 case VK_NEXT:
                     Navigate(1);
+                    return 0;
+                case VK_HOME:
+                    GoTo(0, 1);
+                    return 0;
+                case VK_END:
+                    GoTo(files_.empty() ? 0 : files_.size() - 1, -1);
                     return 0;
                 case VK_DELETE:
                     DeleteCurrent();

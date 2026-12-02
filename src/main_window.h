@@ -69,6 +69,7 @@ private:
     void OnImageDecoded();
     void OnMouseWheel(int delta);
     void Navigate(int delta);
+    void GoTo(size_t index, int direction);  // 跳到指定位置（Home / End）
     void ShowCurrent();
     void Display(const DecodedImage& decoded);
     void UpdateWanted();
