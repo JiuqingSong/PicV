@@ -81,6 +81,9 @@ private:
 
     // 缩放、平移、全屏
     void ZoomStep(int direction, POINT anchor);  // anchor：客户区坐标，缩放时保持不动的点
+    void ZoomTo(float scale, POINT anchor);
+    void ToggleFitActualSize(POINT anchor);      // 在"适合窗口"和 100% 之间切换（* 键、鼠标中键）
+    void ShowContextMenu(POINT screenPt);        // 右键菜单：设为桌面 / 撤消
     void ClampPan();
     bool CanPan() const;
     void ToggleFullscreen();

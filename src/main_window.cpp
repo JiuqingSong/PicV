@@ -547,16 +547,52 @@ void MainWindow::ZoomStep(int direction, POINT anchor) {
         }
     }
     if (s1 == s0) return;
+    ZoomTo(s1, anchor);
+}
+
+void MainWindow::ZoomTo(float scale, POINT anchor) {
+    const Placement cur = CurrentPlacement();
+    if (cur.w <= 0) return;
     // 让 anchor 下的那一点在缩放前后保持不动
-    const float k = s1 / s0;
+    const float k = scale / cur.scale;
     panX_ = anchor.x - (anchor.x - cur.x) * k;
     panY_ = anchor.y - (anchor.y - cur.y) * k;
-    zoom_ = s1;
+    zoom_ = scale;
     fitMode_ = false;
     ClampPan();
     RenderGpu();
     UpdateTitle();
     ScheduleVectorRender();
+}
+
+void MainWindow::ToggleFitActualSize(POINT anchor) {
+    if (!shown_ || !gpuReady_) return;
+    if (fitMode_) {
+        if (CurrentPlacement().scale != 1.f) ZoomTo(1.f, anchor);  // 小图"适合窗口"本来就是 100%
+    } else {
+        fitMode_ = true;
+        dragging_ = false;
+        RenderGpu();
+        UpdateTitle();
+    }
+}
+
+void MainWindow::ShowContextMenu(POINT screenPt) {
+    HMENU menu = CreatePopupMenu();
+    const UINT enabled = (path_.empty() || loading_) ? MF_GRAYED : MF_ENABLED;
+    AppendMenuW(menu, MF_STRING | enabled, kCmdWallpaper, L"设为桌面");
+    AppendMenuW(menu, MF_STRING | (wallpaper_.CanUndo() ? MF_ENABLED : MF_GRAYED), kCmdUndoWallpaper,
+                L"撤消设为桌面");
+    // 用键盘菜单键打开时（坐标为 -1,-1）显示在窗口中心
+    if (screenPt.x == -1 && screenPt.y == -1) {
+        const SIZE cs = ClientSize();
+        screenPt = {cs.cx / 2, cs.cy / 2};
+        ClientToScreen(hwnd_, &screenPt);
+    }
+    const UINT cmd = UINT(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, 0, hwnd_,
+                                         nullptr));
+    DestroyMenu(menu);
+    if (cmd) PostMessageW(hwnd_, WM_COMMAND, cmd, 0);
 }
 
 void MainWindow::ClampPan() {
@@ -822,6 +858,12 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONUP:
             if (dragging_) ReleaseCapture();
             return 0;
+        case WM_MBUTTONDOWN:  // 中键：以鼠标位置为中心在"适合窗口"和 100% 之间切换
+            ToggleFitActualSize(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            return 0;
+        case WM_CONTEXTMENU:
+            ShowContextMenu(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            return 0;
         case WM_CAPTURECHANGED:
             dragging_ = false;
             return 0;
@@ -851,13 +893,17 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (ctrl) {
                 switch (wp) {
                     case 'C': CopyToClipboard(); return 0;
-                    case 'W': shift ? UndoWallpaper() : SetAsWallpaper(); return 0;
                     case 'P': PrintCurrent(); return 0;
                 }
                 break;
             }
             if (wp == 'I') {
                 ToggleInfo();
+                return 0;
+            }
+            if (wp == VK_MULTIPLY || (wp == '8' && shift)) {  // 小键盘 * 或 Shift+8
+                const SIZE cs = ClientSize();
+                ToggleFitActualSize(POINT{cs.cx / 2, cs.cy / 2});
                 return 0;
             }
             switch (wp) {
