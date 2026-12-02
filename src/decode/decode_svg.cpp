@@ -56,25 +56,39 @@ protected:
         if (!(w > 0 && h > 0)) {
             w = h = kDefaultSvgSize;
         }
-        const double s = std::min(1.0, double(kMaxTextureDim) / std::max(w, h));
+        const double s = std::min(1.0, double(kMaxRasterDim) / std::max(w, h));
         width_ = std::max(1u, uint32_t(std::lround(w * s)));
         height_ = std::max(1u, uint32_t(std::lround(h * s)));
         info_.hasAlpha = true;
+        info_.vector = true;
         SetStoredSize(width_, height_);
         return true;
     }
 
     bool DecodeFrame(uint32_t, uint32_t, RawFrame& out, std::wstring& error) override {
-        lunasvg::Bitmap bmp = doc_->renderToBitmap(int(width_), int(height_), 0x00000000);
-        if (bmp.isNull() || !AllocateImage(out.image, uint32_t(bmp.width()), uint32_t(bmp.height()))) {
+        out.premultiplied = true;
+        return Render(width_, height_, out.image, error);
+    }
+
+public:
+    bool RenderVector(uint32_t w, uint32_t h, Image& out, std::wstring& error) override {
+        if (!Render(std::min(w, kMaxRasterDim), std::min(h, kMaxRasterDim), out, error)) return false;
+        out.hasAlpha = true;
+        out.orientation = 1;
+        return true;
+    }
+
+private:
+    bool Render(uint32_t w, uint32_t h, Image& out, std::wstring& error) {
+        lunasvg::Bitmap bmp = doc_->renderToBitmap(int(w), int(h), 0x00000000);
+        if (bmp.isNull() || !AllocateImage(out, uint32_t(bmp.width()), uint32_t(bmp.height()))) {
             error = L"SVG 渲染失败";
             return false;
         }
         // lunasvg 输出预乘的 ARGB32（小端序内存中即 BGRA）
-        for (uint32_t y = 0; y < out.image.height; ++y) {
-            std::memcpy(out.image.Row(y), bmp.data() + size_t(y) * bmp.stride(), size_t(out.image.width) * 4);
+        for (uint32_t y = 0; y < out.height; ++y) {
+            std::memcpy(out.Row(y), bmp.data() + size_t(y) * bmp.stride(), size_t(out.width) * 4);
         }
-        out.premultiplied = true;
         return true;
     }
 

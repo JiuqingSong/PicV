@@ -28,7 +28,7 @@ public:
 
     // 启动时的第一张图：width/height 为原图尺寸（已转正）。
     void SetDocument(std::wstring path, uint32_t width, uint32_t height, std::wstring error,
-                     bool animated);
+                     bool animated, bool vector);
     void SetPreview(Image preview);
     void SetImage(Image image);
 
@@ -77,6 +77,15 @@ private:
     void StopAnimation();
     void OnAnimationTick();
 
+    // 缩放、平移、全屏
+    void ZoomStep(int direction, POINT anchor);  // anchor：客户区坐标，缩放时保持不动的点
+    void ClampPan();
+    bool CanPan() const;
+    void ToggleFullscreen();
+    // 矢量图（SVG）放大后按新尺寸重新栅格化
+    void ScheduleVectorRender();
+    void StartVectorRender();
+
     HWND hwnd_ = nullptr;
     Renderer renderer_;
     bool gpuReady_ = false;
@@ -87,6 +96,23 @@ private:
     std::wstring error_;
     bool loading_ = false;
     bool animated_ = false;
+    bool vector_ = false;
+    uint32_t vectorGeneration_ = 0;  // 用于丢弃过时的重新栅格化结果
+
+    // 视图：适合窗口，或手动缩放（zoom_ 为显示尺寸/原图尺寸，pan 为图片左上角在客户区的位置）
+    bool fitMode_ = true;
+    float zoom_ = 1.f;
+    float panX_ = 0.f;
+    float panY_ = 0.f;
+    bool dragging_ = false;
+    POINT dragStart_{};
+    float dragPanX_ = 0.f;
+    float dragPanY_ = 0.f;
+
+    // 全屏
+    bool fullscreen_ = false;
+    WINDOWPLACEMENT savedPlacement_{sizeof(WINDOWPLACEMENT)};
+    LONG_PTR savedStyle_ = 0;
 
     // 正在显示的图片（解码完成前继续显示上一张，避免黑屏）
     std::shared_ptr<const Image> shown_;

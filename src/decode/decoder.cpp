@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -168,8 +169,17 @@ void ImageDecoder::SetStoredSize(uint32_t w, uint32_t h) {
 bool ImageDecoder::Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring& error,
                           bool fastResize) {
     const bool swap = orientation_ >= 5 && orientation_ <= 8;
-    const uint32_t storedBoxW = swap ? boxH : boxW;
-    const uint32_t storedBoxH = swap ? boxW : boxH;
+    uint32_t storedBoxW = swap ? boxH : boxW;
+    uint32_t storedBoxH = swap ? boxW : boxH;
+    // 像素数超过上限的巨图按比例缩小解码（大图本身由渲染器分块显示，不受显卡纹理尺寸限制）
+    const uint64_t pixels = uint64_t(info_.width) * info_.height;
+    if (pixels > kMaxDecodePixels) {
+        const double s = std::sqrt(double(kMaxDecodePixels) / double(pixels));
+        const uint32_t sw = uint32_t((swap ? info_.height : info_.width) * s);
+        const uint32_t sh = uint32_t((swap ? info_.width : info_.height) * s);
+        storedBoxW = storedBoxW ? std::min(storedBoxW, sw) : sw;
+        storedBoxH = storedBoxH ? std::min(storedBoxH, sh) : sh;
+    }
 
     RawFrame frame;
     if (!DecodeFrame(storedBoxW, storedBoxH, frame, error)) return false;
@@ -179,8 +189,7 @@ bool ImageDecoder::Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring
     }
 
     uint32_t w, h;
-    FitInBox(img.width, img.height, storedBoxW ? std::min(storedBoxW, kMaxTextureDim) : kMaxTextureDim,
-             storedBoxH ? std::min(storedBoxH, kMaxTextureDim) : kMaxTextureDim, w, h);
+    FitInBox(img.width, img.height, storedBoxW, storedBoxH, w, h);
     if (w < img.width || h < img.height) {
         Image small;
         if (!ResizeImage(img, w, h, small, fastResize)) {

@@ -3,11 +3,15 @@
 #include <dwmapi.h>
 #include <timeapi.h>
 
+#include <windowsx.h>
+
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
 
+#include "decode/decoder.h"
 #include "folder.h"
 #include "gdi_painter.h"
 #include "shell_ops.h"
@@ -23,8 +27,24 @@ constexpr UINT WM_APP_FOLDER_LISTED = WM_APP + 1;  // lParam: std::vector<std::w
 constexpr UINT WM_APP_IMAGE_DECODED = WM_APP + 2;
 constexpr UINT WM_APP_STARTUP_READY = WM_APP + 3;
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 4;  // 动画解码线程：有新帧了（或出错了）
+constexpr UINT WM_APP_VECTOR_RENDERED = WM_APP + 5;  // wParam：代次；lParam：Image*
 constexpr UINT_PTR kNavBenchTimer = 1;
 constexpr UINT_PTR kAnimTimer = 2;
+constexpr UINT_PTR kVectorTimer = 3;
+
+// 缩放档位（显示尺寸 / 原图尺寸）
+constexpr float kZoomSteps[] = {1 / 64.f, 1 / 48.f, 1 / 32.f, 1 / 24.f, 1 / 16.f, 1 / 12.f, 1 / 8.f,
+                                1 / 6.f,  1 / 4.f,  1 / 3.f,  1 / 2.f,  2 / 3.f,  1.f,      1.5f,
+                                2.f,      3.f,      4.f,      6.f,      8.f,      12.f,     16.f,
+                                24.f,     32.f,     48.f,     64.f};
+constexpr UINT kVectorRenderDelayMs = 150;            // 缩放停下来多久后重新栅格化 SVG
+constexpr double kMaxVectorPixels = 64'000'000;      // 重新栅格化的像素上限
+
+// 一个方向上的位置：图比窗口小就居中，否则限制在不露出空白的范围内；对齐到整像素
+float PanAxis(float pos, float size, float client) {
+    if (size <= client) return std::floor((client - size) / 2);
+    return std::round(std::clamp(pos, client - size, 0.f));
+}
 
 constexpr int kPrefetchCount = 3;                       // 前后各预读 3 张
 constexpr size_t kCacheBudget = size_t(1) << 30;        // 预读内存上限 1 GB
@@ -94,12 +114,13 @@ SIZE MainWindow::ClientSize() const {
 // 启动
 
 void MainWindow::SetDocument(std::wstring path, uint32_t width, uint32_t height,
-                             std::wstring error, bool animated) {
+                             std::wstring error, bool animated, bool vector) {
     path_ = std::move(path);
     shownWidth_ = width;
     shownHeight_ = height;
     error_ = std::move(error);
     animated_ = animated;
+    vector_ = vector;
     UpdateTitle();
 }
 
@@ -182,6 +203,7 @@ void MainWindow::OnFolderListed(std::vector<std::wstring> files) {
         current.width = shownWidth_;
         current.height = shownHeight_;
         current.animated = animated_;
+        current.vector = vector_;
         current.error = error_;
         cache_->Put(path_, std::move(current));
     }
@@ -219,6 +241,10 @@ void MainWindow::Display(const DecodedImage& decoded) {
     shownWidth_ = decoded.width;
     shownHeight_ = decoded.height;
     animated_ = decoded.animated;
+    vector_ = decoded.vector;
+    ++vectorGeneration_;  // 丢弃上一张图尚未完成的重新栅格化
+    fitMode_ = true;      // 每张图都从"适合窗口"开始
+    dragging_ = false;
     error_ = decoded.error;
     renderer_.SetImage(shown_);
     RenderGpu();
@@ -403,8 +429,10 @@ void MainWindow::UpdateTitle() {
         } else if (!error_.empty()) {
             title += L" - " + error_;
         } else {
-            wchar_t dims[48];
-            swprintf_s(dims, L"  (%u × %u)", shownWidth_, shownHeight_);
+            wchar_t dims[64];
+            const float scale = CurrentPlacement().scale;
+            swprintf_s(dims, L"  (%u × %u)  %g%%", shownWidth_, shownHeight_,
+                       std::round(scale * 1000.f) / 10.f);  // 保留一位小数，如 33.3%
             title += dims;
         }
         title += L" - ";
@@ -416,7 +444,108 @@ void MainWindow::UpdateTitle() {
 Placement MainWindow::CurrentPlacement() const {
     if (!shown_ && !preview_) return Placement{};
     SIZE cs = ClientSize();
-    return FitToWindow(shownWidth_, shownHeight_, float(cs.cx), float(cs.cy));
+    if (fitMode_) return FitToWindow(shownWidth_, shownHeight_, float(cs.cx), float(cs.cy));
+    Placement p;
+    p.scale = zoom_;
+    p.w = std::max(1.f, std::round(shownWidth_ * zoom_));
+    p.h = std::max(1.f, std::round(shownHeight_ * zoom_));
+    p.x = PanAxis(panX_, p.w, float(cs.cx));
+    p.y = PanAxis(panY_, p.h, float(cs.cy));
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// 缩放、平移、全屏
+
+void MainWindow::ZoomStep(int direction, POINT anchor) {
+    if (!shown_ || !gpuReady_) return;
+    const Placement cur = CurrentPlacement();
+    if (cur.w <= 0) return;
+    const float s0 = cur.scale;
+    float s1 = s0;
+    if (direction > 0) {
+        for (float s : kZoomSteps) {
+            if (s > s0 * 1.001f) {
+                s1 = s;
+                break;
+            }
+        }
+    } else {
+        for (float s : kZoomSteps) {
+            if (s < s0 * 0.999f) s1 = s;
+        }
+    }
+    if (s1 == s0) return;
+    // 让 anchor 下的那一点在缩放前后保持不动
+    const float k = s1 / s0;
+    panX_ = anchor.x - (anchor.x - cur.x) * k;
+    panY_ = anchor.y - (anchor.y - cur.y) * k;
+    zoom_ = s1;
+    fitMode_ = false;
+    ClampPan();
+    RenderGpu();
+    UpdateTitle();
+    ScheduleVectorRender();
+}
+
+void MainWindow::ClampPan() {
+    if (fitMode_) return;
+    const Placement p = CurrentPlacement();
+    panX_ = p.x;
+    panY_ = p.y;
+}
+
+bool MainWindow::CanPan() const {
+    if (fitMode_ || !shown_) return false;
+    const Placement p = CurrentPlacement();
+    const SIZE cs = ClientSize();
+    return p.w > cs.cx || p.h > cs.cy;
+}
+
+void MainWindow::ToggleFullscreen() {
+    if (!fullscreen_) {
+        savedPlacement_.length = sizeof(savedPlacement_);
+        GetWindowPlacement(hwnd_, &savedPlacement_);
+        savedStyle_ = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+        MONITORINFO mi{sizeof(mi)};
+        GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+        const RECT& r = mi.rcMonitor;
+        fullscreen_ = true;
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, (savedStyle_ & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+    } else {
+        fullscreen_ = false;
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, savedStyle_);
+        SetWindowPlacement(hwnd_, &savedPlacement_);
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
+
+void MainWindow::ScheduleVectorRender() {
+    if (vector_ && shown_) SetTimer(hwnd_, kVectorTimer, kVectorRenderDelayMs, nullptr);
+}
+
+void MainWindow::StartVectorRender() {
+    KillTimer(hwnd_, kVectorTimer);
+    if (!vector_ || !shown_) return;
+    const Placement p = CurrentPlacement();
+    if (p.w <= float(shown_->width) * 1.02f) return;  // 现有位图已经够清晰（缩小时不必重画）
+    double w = p.w, h = p.h;
+    const double s = std::min({1.0, double(kMaxRasterDim) / std::max(w, h), std::sqrt(kMaxVectorPixels / (w * h))});
+    const uint32_t rw = std::max(1u, uint32_t(w * s)), rh = std::max(1u, uint32_t(h * s));
+    if (rw <= shown_->width) return;
+    const uint32_t generation = ++vectorGeneration_;
+    std::thread([hwnd = hwnd_, path = path_, rw, rh, generation] {
+        std::wstring error;
+        auto image = std::make_unique<Image>();
+        auto decoder = ImageDecoder::Open(path, error);
+        if (decoder && decoder->RenderVector(rw, rh, *image, error) &&
+            PostMessageW(hwnd, WM_APP_VECTOR_RENDERED, generation, reinterpret_cast<LPARAM>(image.get()))) {
+            image.release();
+        }
+    }).detach();
 }
 
 void MainWindow::RenderGpu() {
@@ -468,9 +597,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) {
+                ClampPan();
                 if (gpuReady_) {
                     renderer_.Resize();
                     RenderGpu();
+                    UpdateTitle();  // 适合窗口时缩放比例随窗口变化
                 } else {
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
@@ -484,14 +615,63 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEWHEEL:
-            if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) return 0;  // Ctrl+滚轮留给缩放（M3）
+            if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {  // Ctrl+滚轮：以鼠标位置为中心缩放
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ScreenToClient(hwnd_, &pt);
+                ZoomStep(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1, pt);
+                return 0;
+            }
             OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wp));
             return 0;
+        case WM_LBUTTONDOWN:
+            if (CanPan()) {
+                dragging_ = true;
+                dragStart_ = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                dragPanX_ = panX_;
+                dragPanY_ = panY_;
+                SetCapture(hwnd_);
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (dragging_) {
+                panX_ = dragPanX_ + float(GET_X_LPARAM(lp) - dragStart_.x);
+                panY_ = dragPanY_ + float(GET_Y_LPARAM(lp) - dragStart_.y);
+                ClampPan();
+                RenderGpu();
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (dragging_) ReleaseCapture();
+            return 0;
+        case WM_CAPTURECHANGED:
+            dragging_ = false;
+            return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT && CanPan()) {  // 可以拖动时显示四向箭头
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                return TRUE;
+            }
+            break;
         case WM_KEYDOWN:
             switch (wp) {
                 case VK_ESCAPE:
-                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                    if (fullscreen_) {
+                        ToggleFullscreen();
+                    } else {
+                        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                    }
                     return 0;
+                case 'F':
+                    ToggleFullscreen();
+                    return 0;
+                case VK_ADD:
+                case VK_OEM_PLUS:  // 主键盘的 = / + 键
+                case VK_SUBTRACT:
+                case VK_OEM_MINUS: {
+                    const SIZE cs = ClientSize();
+                    ZoomStep(wp == VK_ADD || wp == VK_OEM_PLUS ? 1 : -1, POINT{cs.cx / 2, cs.cy / 2});
+                    return 0;
+                }
                 case VK_LEFT:
                 case VK_PRIOR:
                     Navigate(-1);
@@ -511,7 +691,17 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(hwnd_, kAnimTimer);
                 OnAnimationTick();
             }
+            if (wp == kVectorTimer) StartVectorRender();
             return 0;
+        case WM_APP_VECTOR_RENDERED: {
+            std::unique_ptr<Image> image(reinterpret_cast<Image*>(lp));
+            if (UINT(wp) == vectorGeneration_ && vector_) {  // 仍是同一张图、同一次请求
+                shown_ = std::make_shared<const Image>(std::move(*image));
+                renderer_.SetImage(shown_);
+                RenderGpu();
+            }
+            return 0;
+        }
         case WM_APP_ANIM_FRAME:
             OnAnimationTick();
             return 0;

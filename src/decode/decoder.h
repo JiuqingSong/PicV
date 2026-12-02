@@ -8,8 +8,10 @@
 
 namespace picv {
 
-// D3D11 特性级别 11 的最大纹理边长；超过的图先缩小（M3 改为分块渲染）
-constexpr uint32_t kMaxTextureDim = 16384;
+// 单张图解码的像素上限（4 亿像素 ≈ 1.6 GB）；超过的按比例缩小解码
+constexpr uint64_t kMaxDecodePixels = 400'000'000;
+// SVG 等矢量图栅格化的最大边长
+constexpr uint32_t kMaxRasterDim = 16384;
 
 enum class ImageFormat { Unknown, Jpeg, Png, Gif, WebP, Avif, Heif, Jxl, Bmp, Tiff, Ico, Jxr, Psd, Svg, Raw };
 
@@ -19,6 +21,7 @@ struct ImageInfo {
     uint32_t height = 0;
     bool hasAlpha = false;
     bool animated = false;
+    bool vector = false;  // 矢量图（SVG），放大时可重新栅格化
 };
 
 // 整个文件的内容（一次读入内存）
@@ -69,12 +72,18 @@ public:
     virtual bool HasFastScaledDecode() const { return false; }
 
     // 解码第一帧：已做颜色管理、预乘 alpha，等比缩小到能放进 boxW×boxH（转正后的方向；
-    // 0 表示不限）且不超过 kMaxTextureDim。像素未转正，方向记在 Image::orientation。
+    // 0 表示不限），像素数不超过 kMaxDecodePixels。像素未转正，方向记在 Image::orientation。
     // fastResize：缩小时用快速滤镜（启动预览图用）。
     virtual bool Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring& error, bool fastResize = false);
 
     // 动画：返回逐帧解码器（独立于本对象，可在其他线程使用）；不是动画或不支持时返回空。
     virtual std::unique_ptr<AnimationDecoder> OpenAnimation() { return nullptr; }
+
+    // 矢量图（SVG）：按指定尺寸重新栅格化，放大时保持清晰。非矢量图返回 false。
+    virtual bool RenderVector(uint32_t w, uint32_t h, Image& out, std::wstring& error) {
+        (void)w, (void)h, (void)out, (void)error;
+        return false;
+    }
 
 protected:
     // 解析文件头，填写 info_（转正后的尺寸）和 orientation_。

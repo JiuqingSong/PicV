@@ -20,6 +20,7 @@ struct DecodedImage {
     uint32_t width = 0;                  // 原图尺寸（已按方向转正）
     uint32_t height = 0;
     bool animated = false;  // image 为第一帧，播放时另行逐帧解码
+    bool vector = false;    // 矢量图：放大时重新栅格化
     std::wstring error;
 };
 

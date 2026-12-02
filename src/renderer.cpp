@@ -1,6 +1,9 @@
 #include "renderer.h"
 
+#include <wincodec.h>
+
 #include <algorithm>
+#include <cstring>
 
 #include "theme.h"
 
@@ -10,6 +13,76 @@ namespace {
 D2D1_COLOR_F ToColorF(uint32_t bgra) {
     return {((bgra >> 16) & 0xFF) / 255.f, ((bgra >> 8) & 0xFF) / 255.f, (bgra & 0xFF) / 255.f,
             1.f};
+}
+
+// 把我们的位图包装成 WIC 位图源（不复制像素），供 D2D 对大图分块按需读取。
+class ImageWicSource : public IWICBitmapSource {
+public:
+    explicit ImageWicSource(std::shared_ptr<const Image> image) : image_(std::move(image)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IWICBitmapSource)) {
+            *out = static_cast<IWICBitmapSource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = InterlockedDecrement(&ref_);
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE GetSize(UINT* w, UINT* h) override {
+        *w = image_->width;
+        *h = image_->height;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPixelFormat(WICPixelFormatGUID* format) override {
+        *format = GUID_WICPixelFormat32bppPBGRA;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetResolution(double* x, double* y) override {
+        *x = *y = 96.0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CopyPalette(IWICPalette*) override { return WINCODEC_ERR_PALETTEUNAVAILABLE; }
+    HRESULT STDMETHODCALLTYPE CopyPixels(const WICRect* rc, UINT stride, UINT size, BYTE* buffer) override {
+        WICRect r = rc ? *rc : WICRect{0, 0, INT(image_->width), INT(image_->height)};
+        if (r.X < 0 || r.Y < 0 || r.Width < 0 || r.Height < 0 || UINT(r.X + r.Width) > image_->width ||
+            UINT(r.Y + r.Height) > image_->height) {
+            return E_INVALIDARG;
+        }
+        const size_t rowBytes = size_t(r.Width) * 4;
+        if (r.Height > 0 && (stride < rowBytes || size_t(stride) * (r.Height - 1) + rowBytes > size)) {
+            return E_INVALIDARG;
+        }
+        for (INT y = 0; y < r.Height; ++y) {
+            std::memcpy(buffer + size_t(y) * stride, image_->Row(UINT(r.Y + y)) + size_t(r.X) * 4, rowBytes);
+        }
+        return S_OK;
+    }
+
+private:
+    virtual ~ImageWicSource() = default;
+    LONG ref_ = 1;
+    std::shared_ptr<const Image> image_;
+};
+
+// EXIF 方向的变换：把 (0,0)-(w0,h0) 中按文件方向存放的图转正
+D2D1::Matrix3x2F OrientationTransform(uint8_t orientation, float w0, float h0) {
+    switch (orientation) {
+        case 2: return D2D1::Matrix3x2F(-1, 0, 0, 1, w0, 0);
+        case 3: return D2D1::Matrix3x2F(-1, 0, 0, -1, w0, h0);
+        case 4: return D2D1::Matrix3x2F(1, 0, 0, -1, 0, h0);
+        case 5: return D2D1::Matrix3x2F(0, 1, 1, 0, 0, 0);
+        case 6: return D2D1::Matrix3x2F(0, 1, -1, 0, h0, 0);
+        case 7: return D2D1::Matrix3x2F(0, -1, -1, 0, h0, w0);
+        case 8: return D2D1::Matrix3x2F(0, -1, 1, 0, 0, w0);
+        default: return D2D1::Matrix3x2F::Identity();
+    }
 }
 
 }  // namespace
@@ -73,6 +146,8 @@ bool Renderer::CreateDevice() {
         return false;
     }
     dc_->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+    dc_.As(&dc2_);
+    maxBitmapSize_ = dc_->GetMaximumBitmapSize();
 
     // 2x2 的棋盘格位图，用画刷变换放大成格子，平铺填充
     const uint32_t cells[4] = {kCheckerLight, kCheckerDark, kCheckerDark, kCheckerLight};
@@ -104,6 +179,7 @@ void Renderer::DiscardDevice() {
     animBitmap_.Reset();  // 下一帧到来时重建
     checker_.Reset();
     target_.Reset();
+    dc2_.Reset();
     dc_.Reset();
     d2dDevice_.Reset();
     swapChain_.Reset();
@@ -147,9 +223,9 @@ void Renderer::SetImage(std::shared_ptr<const Image> image) {
 
 void Renderer::Preload(const std::shared_ptr<const Image>& image) {
     if (!dc_) return;
-    GetBitmap(image);
+    GetGpuImage(image);
     // 保持当前图片在缓存最前面
-    if (image_) GetBitmap(image_);
+    if (image_) GetGpuImage(image_);
 }
 
 void Renderer::SetAnimationFrame(const Image& frame) {
@@ -177,26 +253,66 @@ void Renderer::ClearAnimationFrame() {
     animBitmap_.Reset();
 }
 
-ID2D1Bitmap1* Renderer::GetBitmap(const std::shared_ptr<const Image>& image) {
+const Renderer::GpuImage* Renderer::GetGpuImage(const std::shared_ptr<const Image>& image) {
     constexpr size_t kGpuCacheSize = 3;  // 当前 + 前后各一张
     if (!dc_ || !image || !*image) return nullptr;
     for (size_t i = 0; i < gpuCache_.size(); ++i) {
         if (gpuCache_[i].image == image) {
             std::rotate(gpuCache_.begin(), gpuCache_.begin() + i, gpuCache_.begin() + i + 1);
-            return gpuCache_.front().bitmap.Get();
+            return &gpuCache_.front();
         }
     }
-    const auto props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    ComPtr<ID2D1Bitmap1> bitmap;
-    if (FAILED(dc_->CreateBitmap(D2D1::SizeU(image->width, image->height), image->pixels.get(),
-                                 image->stride, props, &bitmap))) {
-        return nullptr;
+    GpuImage entry{image, nullptr, nullptr};
+    if (image->width <= maxBitmapSize_ && image->height <= maxBitmapSize_) {
+        const auto props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(dc_->CreateBitmap(D2D1::SizeU(image->width, image->height), image->pixels.get(),
+                                     image->stride, props, &entry.bitmap))) {
+            return nullptr;
+        }
+    } else {
+        // 超过显卡纹理上限：交给 D2D 的图像源分块处理
+        if (!dc2_) return nullptr;
+        ComPtr<IWICBitmapSource> source;
+        source.Attach(new ImageWicSource(image));
+        if (FAILED(dc2_->CreateImageSourceFromWic(source.Get(), D2D1_IMAGE_SOURCE_LOADING_OPTIONS_CACHE_ON_DEMAND,
+                                                  D2D1_ALPHA_MODE_PREMULTIPLIED, &entry.tiled))) {
+            return nullptr;
+        }
     }
-    gpuCache_.insert(gpuCache_.begin(), {image, bitmap});
+    gpuCache_.insert(gpuCache_.begin(), std::move(entry));
     if (gpuCache_.size() > kGpuCacheSize) gpuCache_.pop_back();
-    return bitmap.Get();
+    return &gpuCache_.front();
+}
+
+void Renderer::DrawImage(const Image& meta, ID2D1Bitmap1* bitmap, ID2D1ImageSourceFromWic* tiled,
+                         const Placement& place) {
+    const D2D1_RECT_F dest = D2D1::RectF(place.x, place.y, place.x + place.w, place.y + place.h);
+    if (meta.hasAlpha) dc_->FillRectangle(dest, checker_.Get());
+    // 位图按文件中的方向存放：先画到 (0,0)-(w0,h0)，再旋转/翻转并平移到 place
+    const float w0 = meta.SwapsAxes() ? place.h : place.w;
+    const float h0 = meta.SwapsAxes() ? place.w : place.h;
+    const D2D1::Matrix3x2F toPlace =
+        OrientationTransform(meta.orientation, w0, h0) * D2D1::Matrix3x2F::Translation(place.x, place.y);
+    // 相对于位图的缩放比例（位图分辨率可能与原图不同，如重新栅格化的 SVG）
+    const float scale = w0 / float(meta.width);
+    D2D1_INTERPOLATION_MODE mode;
+    if (scale >= 2.f || scale == 1.f) {
+        mode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;  // 放大时看清像素；100% 时逐像素对应
+    } else if (scale < 1.f) {
+        mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+    } else {
+        mode = D2D1_INTERPOLATION_MODE_LINEAR;
+    }
+    if (bitmap) {
+        dc_->SetTransform(toPlace);
+        dc_->DrawBitmap(bitmap, D2D1::RectF(0, 0, w0, h0), 1.f, mode, nullptr, nullptr);
+    } else {
+        dc_->SetTransform(D2D1::Matrix3x2F::Scale(w0 / meta.width, h0 / meta.height) * toPlace);
+        dc2_->DrawImage(tiled, nullptr, nullptr, mode, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    }
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
 }
 
 void Renderer::Render(const Placement& place) {
@@ -206,40 +322,12 @@ void Renderer::Render(const Placement& place) {
     dc_->BeginDraw();
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     dc_->Clear(ToColorF(kBackground));
-    // 动画播放中显示当前帧（专用位图），否则显示静态图片
-    const Image* src = animBitmap_ ? &animMeta_ : image_.get();
-    ID2D1Bitmap1* bitmap = place.w <= 0 ? nullptr : animBitmap_ ? animBitmap_.Get() : GetBitmap(image_);
-    if (bitmap) {
-        const D2D1_RECT_F dest = D2D1::RectF(place.x, place.y, place.x + place.w, place.y + place.h);
-        if (src->hasAlpha) dc_->FillRectangle(dest, checker_.Get());
-        // 位图按文件中的方向存放，用变换转正：先画到 (0,0)-(w0,h0)，再旋转/翻转并平移到 place
-        const float w0 = src->SwapsAxes() ? place.h : place.w;
-        const float h0 = src->SwapsAxes() ? place.w : place.h;
-        D2D1::Matrix3x2F orient;
-        switch (src->orientation) {
-            case 2: orient = D2D1::Matrix3x2F(-1, 0, 0, 1, w0, 0); break;
-            case 3: orient = D2D1::Matrix3x2F(-1, 0, 0, -1, w0, h0); break;
-            case 4: orient = D2D1::Matrix3x2F(1, 0, 0, -1, 0, h0); break;
-            case 5: orient = D2D1::Matrix3x2F(0, 1, 1, 0, 0, 0); break;
-            case 6: orient = D2D1::Matrix3x2F(0, 1, -1, 0, h0, 0); break;
-            case 7: orient = D2D1::Matrix3x2F(0, -1, -1, 0, h0, w0); break;
-            case 8: orient = D2D1::Matrix3x2F(0, -1, 1, 0, 0, w0); break;
-            default: orient = D2D1::Matrix3x2F::Identity(); break;
+    if (place.w > 0) {
+        if (animBitmap_) {  // 动画播放中显示当前帧
+            DrawImage(animMeta_, animBitmap_.Get(), nullptr, place);
+        } else if (const GpuImage* gpu = GetGpuImage(image_)) {
+            DrawImage(*image_, gpu->bitmap.Get(), gpu->tiled.Get(), place);
         }
-        dc_->SetTransform(orient * D2D1::Matrix3x2F::Translation(place.x, place.y));
-        const D2D1_RECT_F local = D2D1::RectF(0, 0, w0, h0);
-        // 相对于位图的缩放比例（位图可能因超大而被预先缩小过）
-        const float scale = w0 / float(src->width);
-        D2D1_INTERPOLATION_MODE mode;
-        if (scale >= 2.f || scale == 1.f) {
-            mode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;  // 放大时看清像素；100% 时逐像素对应
-        } else if (scale < 1.f) {
-            mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
-        } else {
-            mode = D2D1_INTERPOLATION_MODE_LINEAR;
-        }
-        dc_->DrawBitmap(bitmap, local, 1.f, mode, nullptr, nullptr);
-        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     }
     HRESULT hr = dc_->EndDraw();
     if (SUCCEEDED(hr)) hr = swapChain_->Present(1, 0);

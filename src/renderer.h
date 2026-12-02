@@ -1,6 +1,6 @@
 #pragma once
 #include <windows.h>
-#include <d2d1_1.h>
+#include <d2d1_3.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
@@ -30,31 +30,34 @@ public:
     // 动画：显示这一帧（代替静态图片），直到 ClearAnimationFrame。
     void SetAnimationFrame(const Image& frame);
     void ClearAnimationFrame();
-    // place：整张图在客户区中的位置；place.w 为 0 表示没有图片。
+    // place：整张图（转正后）在客户区中的位置；place.w 为 0 表示没有图片。
     void Render(const Placement& place);
 
 private:
+    template <class T>
+    using ComPtr = Microsoft::WRL::ComPtr<T>;
+
+    // 显存中的一张图：普通位图，或超过显卡纹理上限的大图（由 D2D 分块、按需上传、自动生成 mipmap）
+    struct GpuImage {
+        std::shared_ptr<const Image> image;
+        ComPtr<ID2D1Bitmap1> bitmap;
+        ComPtr<ID2D1ImageSourceFromWic> tiled;
+    };
+
     bool CreateDevice();
     void DiscardDevice();
     bool CreateTarget();
-    ID2D1Bitmap1* GetBitmap(const std::shared_ptr<const Image>& image);
-
-    template <class T>
-    using ComPtr = Microsoft::WRL::ComPtr<T>;
+    const GpuImage* GetGpuImage(const std::shared_ptr<const Image>& image);
+    void DrawImage(const Image& meta, ID2D1Bitmap1* bitmap, ID2D1ImageSourceFromWic* tiled,
+                   const Placement& place);
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
     std::shared_ptr<const Image> image_;
-
-    // 显存中的位图缓存（最近使用的在前）
-    struct GpuBitmap {
-        std::shared_ptr<const Image> image;
-        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
-    };
-    std::vector<GpuBitmap> gpuCache_;
+    std::vector<GpuImage> gpuCache_;  // 最近使用的在前
 
     // 动画当前帧（animMeta_ 只用尺寸、方向、透明这几个字段，不含像素）
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> animBitmap_;
+    ComPtr<ID2D1Bitmap1> animBitmap_;
     Image animMeta_;
 
     ComPtr<ID2D1Factory1> factory_;
@@ -62,8 +65,10 @@ private:
     ComPtr<IDXGISwapChain1> swapChain_;
     ComPtr<ID2D1Device> d2dDevice_;
     ComPtr<ID2D1DeviceContext> dc_;
+    ComPtr<ID2D1DeviceContext2> dc2_;  // 大图分块需要（Windows 10 1607+）
     ComPtr<ID2D1Bitmap1> target_;
     ComPtr<ID2D1BitmapBrush1> checker_;
+    UINT32 maxBitmapSize_ = 16384;
 };
 
 }  // namespace picv
