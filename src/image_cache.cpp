@@ -7,9 +7,8 @@
 #include "decode/decoder.h"
 
 namespace picv {
-namespace {
 
-DecodedImage DecodeFile(const std::wstring& path) {
+DecodedImage DecodeImageFile(const std::wstring& path) {
     DecodedImage result;
     auto decoder = ImageDecoder::Open(path, result.error);
     if (!decoder) return result;
@@ -22,6 +21,8 @@ DecodedImage DecodeFile(const std::wstring& path) {
     if (decoder->Decode(0, 0, *image, result.error)) result.image = std::move(image);
     return result;
 }
+
+namespace {
 
 size_t BytesOf(const DecodedImage& d) {
     return d.image ? size_t(d.image->stride) * d.image->height : 0;
@@ -133,7 +134,7 @@ void ImageCache::WorkerLoop() {
             if (stop_) break;
             inFlight_.insert(path);
         }
-        auto result = std::make_shared<const DecodedImage>(DecodeFile(path));
+        auto result = std::make_shared<const DecodedImage>(DecodeImageFile(path));
         {
             std::lock_guard lock(mutex_);
             inFlight_.erase(path);

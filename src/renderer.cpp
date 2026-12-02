@@ -125,6 +125,7 @@ void Renderer::DiscardDevice() {
     animBitmap_.Reset();  // 下一帧到来时重建
     textBrush_.Reset();
     panelBrush_.Reset();
+    errorBrush_.Reset();
     checker_.Reset();
     target_.Reset();
     dc2_.Reset();
@@ -274,6 +275,11 @@ void Renderer::SetToast(std::wstring text) {
     toastText_ = std::move(text);
 }
 
+void Renderer::SetErrorBar(std::wstring text) {
+    errorText_ = std::move(text);
+    if (errorText_.empty()) errorBarHeight_ = 0;
+}
+
 bool Renderer::EnsureTextResources() {
     if (!dwrite_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                                reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
@@ -298,15 +304,34 @@ bool Renderer::EnsureTextResources() {
     }
     if (!textBrush_) dc_->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &textBrush_);
     if (!panelBrush_) dc_->CreateSolidColorBrush(D2D1::ColorF(0.f, 0.f, 0.f, 0.7f), &panelBrush_);
-    return textBrush_ && panelBrush_;
+    if (!errorBrush_) dc_->CreateSolidColorBrush(D2D1::ColorF(0.62f, 0.12f, 0.12f, 0.95f), &errorBrush_);
+    return textBrush_ && panelBrush_ && errorBrush_;
 }
 
 void Renderer::DrawOverlays() {
-    if ((infoText_.empty() && toastText_.empty()) || !EnsureTextResources()) return;
+    if ((infoText_.empty() && toastText_.empty() && errorText_.empty()) || !EnsureTextResources()) return;
     const float s = dpi_ / 96.f;
-    const float margin = 16.f * s, pad = 12.f * s, radius = 6.f * s;
+    const float pad = 12.f * s, radius = 6.f * s;
+    float margin = 16.f * s;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
+    if (!errorText_.empty()) {  // 顶部通栏的错误信息条，右侧有关闭标记
+        const std::wstring text = errorText_ + L"\t✕";
+        ComPtr<IDWriteTextLayout> layout;
+        DWRITE_TEXT_METRICS m{};
+        const float width = std::max(1.f, float(rc.right) - 2 * pad);
+        if (SUCCEEDED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), toastFormat_.Get(), width,
+                                                1000.f, &layout)) &&
+            SUCCEEDED(layout->GetMetrics(&m))) {
+            // 关闭标记靠右：用一个位于行尾的制表位
+            layout->SetIncrementalTabStop(std::max(1.f, width - 16.f * s));
+            layout->GetMetrics(&m);
+            errorBarHeight_ = m.height + 2 * pad * 0.75f;
+            dc_->FillRectangle(D2D1::RectF(0, 0, float(rc.right), errorBarHeight_), errorBrush_.Get());
+            dc_->DrawTextLayout(D2D1::Point2F(pad, pad * 0.75f), layout.Get(), textBrush_.Get());
+            margin += errorBarHeight_;  // 信息面板放在信息条下方
+        }
+    }
     if (!infoText_.empty()) {
         if (!infoLayout_) {
             dwrite_->CreateTextLayout(infoText_.c_str(), UINT32(infoText_.size()), infoFormat_.Get(), 560.f * s,

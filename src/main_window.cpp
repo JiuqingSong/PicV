@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 #include <timeapi.h>
 
+#include <shellapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -35,6 +36,14 @@ constexpr UINT WM_APP_VECTOR_RENDERED = WM_APP + 5;  // wParam：代次；lParam
 constexpr UINT WM_APP_INFO_READY = WM_APP + 6;       // wParam：代次；lParam：std::wstring*（面板文字）
 constexpr UINT WM_APP_WALLPAPER_READY = WM_APP + 7;  // lParam：std::wstring*（壁纸 JPEG 路径，失败为空）
 constexpr UINT WM_APP_PRINT_READY = WM_APP + 8;      // lParam：std::wstring*（要打印的文件，失败为空）
+constexpr UINT WM_APP_OPEN_RESULT = WM_APP + 9;      // wParam：代次；lParam：OpenResult*（拖放打开的解码结果）
+constexpr UINT_PTR kErrorBarTimer = 5;
+constexpr UINT kErrorBarMs = 8000;  // 错误信息条自动消失的时间
+
+struct OpenResult {
+    std::wstring path;
+    DecodedImage decoded;
+};
 constexpr UINT_PTR kNavBenchTimer = 1;
 constexpr UINT_PTR kAnimTimer = 2;
 constexpr UINT_PTR kVectorTimer = 3;
@@ -166,6 +175,7 @@ bool MainWindow::Create(HINSTANCE instance) {
                             nullptr, instance, this);
     if (!hwnd_) return false;
     SetCloaked(hwnd_, true);
+    DragAcceptFiles(hwnd_, TRUE);  // 拖放打开文件
     timeline::Mark(L"窗口已创建");
     return true;
 }
@@ -230,6 +240,9 @@ bool MainWindow::InitGpu(Microsoft::WRL::ComPtr<ID3D11Device> device) {
     ValidateRect(hwnd_, nullptr);
     timeline::Mark(L"GPU 画面已提交");
     if (benchLog_.empty()) StartAnimation();
+    if (benchLog_.empty() && !error_.empty() && !path_.empty()) {
+        ShowErrorBar(L"无法打开“" + FileNameOf(path_) + L"”：" + error_);
+    }
     if (!benchLog_.empty()) {
         DwmFlush();
         timeline::Mark(L"GPU 画面已显示");
@@ -246,13 +259,70 @@ void MainWindow::NotifyStartupReady() {
 void MainWindow::StartBrowsing() {
     if (path_.empty() || !benchLog_.empty()) return;
     cache_ = std::make_unique<ImageCache>(hwnd_, WM_APP_IMAGE_DECODED, kCacheBudget);
+    ListFolderAsync(path_);
+}
+
+void MainWindow::ListFolderAsync(const std::wstring& path) {
     // 目录可能很大或在网络上，放到后台线程枚举
-    std::thread([hwnd = hwnd_, path = path_] {
+    std::thread([hwnd = hwnd_, path] {
         auto files = std::make_unique<std::vector<std::wstring>>(ListImagesInFolder(path));
         if (PostMessageW(hwnd, WM_APP_FOLDER_LISTED, 0, reinterpret_cast<LPARAM>(files.get()))) {
             files.release();
         }
     }).detach();
+}
+
+void MainWindow::OpenDroppedFile(const std::wstring& path) {
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        ShowErrorBar(L"找不到文件“" + FileNameOf(path) + L"”");
+        return;
+    }
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        ShowErrorBar(L"“" + FileNameOf(path) + L"”是文件夹，请拖入图片文件");
+        return;
+    }
+    const uint32_t generation = ++openGeneration_;
+    std::thread([hwnd = hwnd_, path, generation] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        auto result = std::make_unique<OpenResult>(OpenResult{path, DecodeImageFile(path)});
+        if (PostMessageW(hwnd, WM_APP_OPEN_RESULT, generation, reinterpret_cast<LPARAM>(result.get()))) {
+            result.release();
+        }
+        CoUninitialize();
+    }).detach();
+}
+
+void MainWindow::OnOpenResult(const std::wstring& path, DecodedImage decoded) {
+    if (!decoded.image) {  // 打不开：保留当前图片，只提示
+        ShowErrorBar(L"无法打开“" + FileNameOf(path) + L"”：" +
+                     (decoded.error.empty() ? std::wstring(L"未知错误") : decoded.error));
+        return;
+    }
+    if (!gpuReady_) return;
+    // 切换到新文件，并开始浏览它所在的目录
+    if (!cache_) cache_ = std::make_unique<ImageCache>(hwnd_, WM_APP_IMAGE_DECODED, kCacheBudget);
+    files_ = {path};
+    index_ = 0;
+    direction_ = 1;
+    path_ = path;
+    cache_->Put(path, decoded);
+    Display(decoded);
+    UpdateWanted();
+    ListFolderAsync(path);
+}
+
+void MainWindow::ShowErrorBar(const std::wstring& text) {
+    renderer_.SetErrorBar(text);
+    if (gpuReady_) RenderGpu();
+    SetTimer(hwnd_, kErrorBarTimer, kErrorBarMs, nullptr);
+}
+
+void MainWindow::HideErrorBar() {
+    if (!renderer_.HasErrorBar()) return;
+    KillTimer(hwnd_, kErrorBarTimer);
+    renderer_.SetErrorBar(L"");
+    if (gpuReady_) RenderGpu();
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +388,11 @@ void MainWindow::Display(const DecodedImage& decoded) {
     renderer_.SetImage(shown_);
     RenderGpu();
     UpdateTitle();
+    if (error_.empty()) {
+        HideErrorBar();
+    } else {
+        ShowErrorBar(L"无法打开“" + FileNameOf(path_) + L"”：" + error_);
+    }
     StartAnimation();
     if (infoVisible_) RequestInfo();
     if (navPending_) {
@@ -839,6 +914,10 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wp));
             return 0;
         case WM_LBUTTONDOWN:
+            if (renderer_.HasErrorBar() && GET_Y_LPARAM(lp) < renderer_.ErrorBarHeight()) {  // 点信息条：关闭
+                HideErrorBar();
+                return 0;
+            }
             if (CanPan()) {
                 dragging_ = true;
                 dragStart_ = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -946,6 +1025,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 renderer_.SetToast(L"");
                 RenderGpu();
             }
+            if (wp == kErrorBarTimer) HideErrorBar();
             if (wp == kAnimTimer) {
                 KillTimer(hwnd_, kAnimTimer);
                 OnAnimationTick();
@@ -1004,6 +1084,33 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 renderer_.SetToast(L"");
                 RenderGpu();
             }
+            return 0;
+        }
+        case WM_DROPFILES: {  // 拖放打开：只取第一个文件
+            HDROP drop = reinterpret_cast<HDROP>(wp);
+            if (DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0) > 0) {
+                const UINT len = DragQueryFileW(drop, 0, nullptr, 0);
+                std::wstring path(len, L'\0');
+                DragQueryFileW(drop, 0, path.data(), len + 1);
+                OpenDroppedFile(path);
+            }
+            DragFinish(drop);
+            return 0;
+        }
+        case WM_COPYDATA: {  // 测试用：另一个进程发来文件路径，走与拖放相同的打开流程
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+            if (cds && cds->dwData == 0x4E45504F /* 'OPEN' */ && cds->cbData >= sizeof(wchar_t)) {
+                std::wstring path(static_cast<const wchar_t*>(cds->lpData), cds->cbData / sizeof(wchar_t));
+                while (!path.empty() && path.back() == L'\0') path.pop_back();
+                PostMessageW(hwnd_, WM_NULL, 0, 0);
+                OpenDroppedFile(path);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_APP_OPEN_RESULT: {
+            std::unique_ptr<OpenResult> result(reinterpret_cast<OpenResult*>(lp));
+            if (UINT(wp) == openGeneration_) OnOpenResult(result->path, std::move(result->decoded));
             return 0;
         }
         // 剪贴板延迟渲染

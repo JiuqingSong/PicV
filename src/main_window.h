@@ -83,6 +83,13 @@ private:
     void ZoomStep(int direction, POINT anchor);  // anchor：客户区坐标，缩放时保持不动的点
     void ZoomTo(float scale, POINT anchor);
     void ToggleFitActualSize(POINT anchor);      // 在"适合窗口"和 100% 之间切换（* 键、鼠标中键）
+
+    // 拖放打开：先在后台试着解码，成功才切换过去；失败时保留当前图片，只在顶部信息条显示错误
+    void OpenDroppedFile(const std::wstring& path);
+    void OnOpenResult(const std::wstring& path, DecodedImage decoded);
+    void ListFolderAsync(const std::wstring& path);
+    void ShowErrorBar(const std::wstring& text);
+    void HideErrorBar();
     void ShowContextMenu(POINT screenPt);        // 右键菜单：设为桌面 / 撤消
     void ClampPan();
     bool CanPan() const;
@@ -115,6 +122,7 @@ private:
     ImageFormat format_ = ImageFormat::Unknown;
 
     // 信息面板（I 键）、剪贴板、壁纸
+    uint32_t openGeneration_ = 0;  // 拖放打开：只处理最后一次拖入的结果
     bool infoVisible_ = false;
     uint32_t infoGeneration_ = 0;
     ClipboardSource clipboard_;

@@ -26,6 +26,9 @@ struct DecodedImage {
     std::wstring error;
 };
 
+// 解码一个文件（第一帧、完整尺寸）。线程安全，调用线程需已初始化 COM。
+DecodedImage DecodeImageFile(const std::wstring& path);
+
 // 预读缓存：后台线程按优先级解码"想要"的图片，总内存不超过预算。
 // 每解码完一张，向 notifyWindow 投递 notifyMessage。
 class ImageCache {

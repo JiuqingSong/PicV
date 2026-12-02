@@ -35,6 +35,10 @@ public:
     // 叠加在图片上的文字：信息面板（左上角，每行 "标签\t值"）和底部的简短提示。空字符串表示不显示。
     void SetInfoText(std::wstring text);
     void SetToast(std::wstring text);
+    // 顶部的错误信息条（空字符串表示隐藏）。ErrorBarHeight 为上次绘制时的高度，供点击判断。
+    void SetErrorBar(std::wstring text);
+    bool HasErrorBar() const { return !errorText_.empty(); }
+    float ErrorBarHeight() const { return errorBarHeight_; }
     // place：整张图（转正后）在客户区中的位置；place.w 为 0 表示没有图片。
     void Render(const Placement& place);
 
@@ -80,6 +84,9 @@ private:
     // 文字叠加层（DirectWrite 在第一次需要时才加载）
     std::wstring infoText_;
     std::wstring toastText_;
+    std::wstring errorText_;
+    float errorBarHeight_ = 0;
+    ComPtr<ID2D1SolidColorBrush> errorBrush_;
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<IDWriteTextFormat> infoFormat_;
     ComPtr<IDWriteTextFormat> toastFormat_;
