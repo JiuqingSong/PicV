@@ -238,16 +238,16 @@ Shell 功能         回收站、剪贴板、壁纸、打印、另存为对话�
 
 | 图片 | picv | ACDSee 快速查看 |
 |---|---|---|
-| 4K JPEG | ~48 ms | ~255 ms |
-| 2400 万像素 JPEG | ~67 ms | ~255 ms |
+| 4K JPEG | ~56 ms | ~247 ms |
+| 2400 万像素 JPEG | ~66 ms | ~270 ms |
 
-（M2a 后的数据：已静态链接全部解码库，exe 约 7 MB。）
+（M6 完成后的数据，9 次取中位数：已静态链接全部编解码库（含 AVIF 编码器 libaom），exe 约 20 MB，不影响启动。）
 
 **切换图片**：`picv --bench-nav <log> [--bench-nav-interval <ms>] <图片>`，从按键到画面提交。
 
 | 场景 | 耗时 |
 |---|---|
-| 正常浏览（预读命中，下一张已在显存） | 1–5 ms |
+| 正常浏览（预读命中，下一张已在显存） | 0.5–5 ms |
 | 每 15 ms 切一张（命中，但需当场上传显存） | ~13 ms |
 | 预读未命中 | 17–32 ms |
 
@@ -376,3 +376,12 @@ M2 改用 libjpeg-turbo 的 DCT 缩小解码出预览图后，JPEG 的首帧时�
 - 图片旋转（以后可能加）
 - 单实例
 - 缩略图浏览、图库管理、编辑、批量处理等其他功能
+
+### 3.11 文件关联与其他（M6）
+
+- `picv --register`：只写 HKCU（不需要管理员权限）：ProgID `picv.Image`（打开命令、图标）、`Applications\picv.exe`、
+  `Software\picv\Capabilities`（49 种扩展名）、`RegisteredApplications`，以及各扩展名的 `OpenWithProgids` 候选
+  （不改变当前默认程序）。随后提示并打开"设置 → 默认应用 → picv"，用户点一次"设为默认值"。
+- `picv --unregister`：删除上述全部项。`--quiet`：不弹提示、不打开设置页（测试用）。已实测注册后各项正确、注销后完全清除。
+- 程序图标：`tools/make_icon.ps1` 生成 `src/picv.ico`（16–256 像素；256 为 PNG 条目，其余为 32 位 DIB 条目）。
+- 预读内存上限：1 GB 与物理内存的 1/4 取较小者，至少 256 MB。

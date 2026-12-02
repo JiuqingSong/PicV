@@ -3,6 +3,8 @@
 #include <commctrl.h>
 #include "resource.h"
 
+IDI_APP ICON "picv.ico"
+
 IDD_SAVE DIALOGEX 0, 0, 330, 200
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "另存为"

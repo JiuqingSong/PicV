@@ -13,6 +13,7 @@
 #include "layout.h"
 #include "main_window.h"
 #include "probe.h"
+#include "register.h"
 #include "renderer.h"
 #include "timeline.h"
 
@@ -26,6 +27,9 @@ struct Options {
     std::wstring benchLog;     // --bench <log>：启动计时
     std::wstring navBenchLog;  // --bench-nav <log> [--bench-nav-interval <ms>]：切换图片计时
     UINT navBenchInterval = 400;
+    bool registerApp = false;    // --register：登记文件关联
+    bool unregisterApp = false;  // --unregister：取消文件关联
+    bool quiet = false;          // --quiet：注册/注销时不显示提示
     std::wstring probeDir;  // --probe <dir> <files...>：测试解码
     std::vector<std::wstring> probeFiles;
 };
@@ -42,6 +46,12 @@ Options ParseCommandLine() {
             opt.navBenchLog = argv[++i];
         } else if (arg == L"--bench-nav-interval" && i + 1 < argc) {
             opt.navBenchInterval = UINT(_wtoi(argv[++i]));
+        } else if (arg == L"--register") {
+            opt.registerApp = true;
+        } else if (arg == L"--unregister") {
+            opt.unregisterApp = true;
+        } else if (arg == L"--quiet") {
+            opt.quiet = true;
         } else if (arg == L"--probe" && i + 1 < argc) {
             opt.probeDir = argv[++i];
             while (++i < argc) opt.probeFiles.push_back(argv[i]);
@@ -176,6 +186,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     timeline::Mark(L"进入 wWinMain");
     const Options opt = ParseCommandLine();
     if (!opt.probeDir.empty()) return RunProbe(opt.probeDir, opt.probeFiles);
+    if (opt.registerApp || opt.unregisterApp) {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // ShellExecute 打开设置页需要
+        return RegisterFileAssociations(opt.unregisterApp, opt.quiet);
+    }
 
     // 三件事并行：GPU 设备创建（最慢，约 100 ms）、解码、窗口创建
     ComPtr<ID3D11Device> device;

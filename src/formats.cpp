@@ -1,6 +1,7 @@
 #include "formats.h"
 
 #include <cwchar>
+#include <iterator>
 
 namespace picv {
 namespace {
@@ -15,6 +16,10 @@ constexpr const wchar_t* kExtensions[] = {
 };
 
 }  // namespace
+
+std::vector<const wchar_t*> SupportedExtensions() {
+    return std::vector<const wchar_t*>(std::begin(kExtensions), std::end(kExtensions));
+}
 
 bool IsSupportedImageFile(const wchar_t* fileName) {
     const wchar_t* dot = wcsrchr(fileName, L'.');

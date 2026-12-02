@@ -19,6 +19,7 @@
 #include "export.h"
 #include "folder.h"
 #include "print.h"
+#include "resource.h"
 #include "save_dialog.h"
 #include "gdi_painter.h"
 #include "shell_ops.h"
@@ -145,7 +146,12 @@ float PanAxis(float pos, float size, float client) {
 }
 
 constexpr int kPrefetchCount = 3;                       // 前后各预读 3 张
-constexpr size_t kCacheBudget = size_t(1) << 30;        // 预读内存上限 1 GB
+// 预读内存上限：1 GB 与物理内存的 1/4 取较小者（至少 256 MB），内存小的机器不会被占满
+size_t CacheBudget() {
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    const uint64_t total = GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : (uint64_t(4) << 30);
+    return size_t(std::clamp<uint64_t>(total / 4, uint64_t(256) << 20, uint64_t(1) << 30));
+}
 constexpr ULONGLONG kTouchpadCooldownMs = 250;          // 触摸板切换一张后的冷却时间
 constexpr ULONGLONG kWheelResetMs = 500;                // 超过这个间隔，累计的滚动量清零
 constexpr int kNavBenchSteps = 15;
@@ -179,7 +185,9 @@ bool MainWindow::Create(HINSTANCE instance) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
     wc.lpszClassName = kClassName;
     RegisterClassExW(&wc);  // 不设背景画刷：背景全部自己画
 
@@ -281,7 +289,7 @@ void MainWindow::NotifyStartupReady() {
 
 void MainWindow::StartBrowsing() {
     if (path_.empty() || !benchLog_.empty()) return;
-    cache_ = std::make_unique<ImageCache>(hwnd_, WM_APP_IMAGE_DECODED, kCacheBudget);
+    cache_ = std::make_unique<ImageCache>(hwnd_, WM_APP_IMAGE_DECODED, CacheBudget());
     ListFolderAsync(path_);
 }
 
@@ -324,7 +332,7 @@ void MainWindow::OnOpenResult(const std::wstring& path, DecodedImage decoded) {
     }
     if (!gpuReady_) return;
     // 切换到新文件，并开始浏览它所在的目录
-    if (!cache_) cache_ = std::make_unique<ImageCache>(hwnd_, WM_APP_IMAGE_DECODED, kCacheBudget);
+    if (!cache_) cache_ = std::make_unique<ImageCache>(hwnd_, WM_APP_IMAGE_DECODED, CacheBudget());
     files_ = {path};
     index_ = 0;
     direction_ = 1;

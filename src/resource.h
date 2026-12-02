@@ -1,5 +1,8 @@
 #pragma once
 
+// 程序图标（ID 最小的图标资源即 exe 的图标）
+#define IDI_APP         1
+
 // 另存为对话框
 #define IDD_SAVE        100
 #define IDC_PATH        1001

@@ -53,6 +53,7 @@ add_executable(picv WIN32
     src/print.cpp
     src/save_dialog.cpp
     src/probe.cpp
+    src/register.cpp
     src/shell_ops.cpp
     src/timeline.cpp
     src/wallpaper.cpp
