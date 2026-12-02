@@ -51,6 +51,7 @@ add_executable(picv WIN32
     src/gdi_painter.cpp
     src/image_cache.cpp
     src/print.cpp
+    src/save_dialog.cpp
     src/probe.cpp
     src/shell_ops.cpp
     src/timeline.cpp
@@ -71,7 +72,9 @@ add_executable(picv WIN32
     src/decode/decode_psd.cpp
     src/decode/decode_svg.cpp
     src/decode/decode_wic.cpp
+    src/encode/encoder.cpp
     src/picv.manifest
+    src/picv.rc
 )
 
 target_compile_definitions(picv PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -79,12 +82,12 @@ target_compile_options(picv PRIVATE /utf-8 /W4 /permissive-)
 # DirectWrite 只在显示信息面板/提示时才用到：延迟加载，不拖慢启动
 target_link_options(picv PRIVATE /DELAYLOAD:dwrite.dll)
 target_link_libraries(picv PRIVATE
-    d3d11 dxgi d2d1 windowscodecs dwmapi msimg32 shlwapi winmm dwrite delayimp
+    d3d11 dxgi d2d1 windowscodecs dwmapi msimg32 shlwapi winmm dwrite delayimp comctl32
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg>,libjpeg-turbo::turbojpeg,libjpeg-turbo::turbojpeg-static>
     $<IF:$<TARGET_EXISTS:spng::spng>,spng::spng,spng::spng_static>
     PNG::PNG
     GIF::GIF
-    WebP::webp WebP::webpdemux
+    WebP::webp WebP::webpdemux WebP::libwebpmux
     avif
     heif
     ${PICV_JXL_LIBS}

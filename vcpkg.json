@@ -8,7 +8,7 @@
     { "name": "libpng", "features": ["apng"] },
     "giflib",
     "libwebp",
-    { "name": "libavif", "features": ["dav1d"] },
+    { "name": "libavif", "features": ["dav1d", "aom"] },
     { "name": "libheif", "default-features": false, "features": ["libde265"] },
     "libjxl",
     "libraw",

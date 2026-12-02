@@ -189,6 +189,25 @@ uint8_t ExifOrientationFromTiff(const uint8_t* tiff, size_t size) {
     return 1;
 }
 
+void ResetExifOrientation(std::vector<uint8_t>& tiff) {
+    bool le;
+    if (!TiffByteOrder(tiff.data(), tiff.size(), le)) return;
+    const size_t size = tiff.size();
+    const uint32_t ifd = Read32(tiff.data() + 4, le);
+    if (ifd > size - 2) return;
+    const uint16_t count = Read16(tiff.data() + ifd, le);
+    for (uint32_t i = 0; i < count; ++i) {
+        const size_t entry = size_t(ifd) + 2 + size_t(i) * 12;
+        if (entry + 12 > size) return;
+        if (Read16(tiff.data() + entry, le) == 0x0112) {
+            uint8_t* v = tiff.data() + entry + 8;  // SHORT 值就在条目内
+            v[0] = le ? 1 : 0;
+            v[1] = le ? 0 : 1;
+            return;
+        }
+    }
+}
+
 uint8_t ExifOrientation(const uint8_t* exif, size_t size) {
     if (exif && size >= 6 && std::memcmp(exif, "Exif\0\0", 6) == 0) {
         exif += 6;

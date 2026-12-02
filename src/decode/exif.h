@@ -18,6 +18,9 @@ uint8_t ExifOrientation(const uint8_t* exif, size_t size);
 // 各格式中的 EXIF 块前面可能有 "Exif\0\0" 或 4 字节偏移量：找到 TIFF 头，返回从它开始的数据。
 std::vector<uint8_t> NormalizeExif(const uint8_t* data, size_t size);
 
+// 把 EXIF 中的方向标签改为 1（另存为时像素已转正）。没有该标签时不变。
+void ResetExifOrientation(std::vector<uint8_t>& tiff);
+
 // 信息面板中的一行
 struct MetaField {
     std::wstring label;

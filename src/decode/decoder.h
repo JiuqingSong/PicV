@@ -85,6 +85,8 @@ public:
 
     // 元数据（信息面板用）：默认解析 ExifData() 返回的 EXIF 块
     virtual std::vector<MetaField> Metadata();
+    // 原始 EXIF 数据（从 TIFF 头开始），另存为时写入新文件
+    std::vector<uint8_t> RawExif() { return ExifData(); }
 
     // 矢量图（SVG）：按指定尺寸重新栅格化，放大时保持清晰。非矢量图返回 false。
     virtual bool RenderVector(uint32_t w, uint32_t h, Image& out, std::wstring& error) {

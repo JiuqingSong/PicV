@@ -1,0 +1,38 @@
+#pragma code_page(65001)
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+
+IDD_SAVE DIALOGEX 0, 0, 330, 200
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "另存为"
+FONT 9, "Microsoft YaHei UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "文件：", -1, 10, 12, 34, 10
+    EDITTEXT        IDC_PATH, 46, 10, 220, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "浏览…", IDC_BROWSE, 272, 9, 48, 15
+
+    LTEXT           "格式：", -1, 10, 32, 34, 10
+    COMBOBOX        IDC_FORMAT, 46, 30, 110, 140, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+
+    LTEXT           "尺寸：", -1, 10, 52, 34, 10
+    EDITTEXT        IDC_WIDTH, 46, 50, 46, 13, ES_NUMBER
+    CTEXT           "×", -1, 94, 52, 10, 10
+    EDITTEXT        IDC_HEIGHT, 106, 50, 46, 13, ES_NUMBER
+    LTEXT           "像素", -1, 156, 52, 20, 10
+    AUTOCHECKBOX    "保持比例", IDC_LOCK, 182, 51, 60, 10
+    PUSHBUTTON      "原始尺寸", IDC_ORIGINAL, 262, 49, 58, 15
+    LTEXT           "", IDC_ORIGINFO, 46, 66, 270, 10
+
+    LTEXT           "质量：", IDC_QLABEL, 10, 87, 34, 10
+    CONTROL         "", IDC_QUALITY, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 42, 84, 236, 16
+    EDITTEXT        IDC_QVALUE, 282, 85, 30, 13, ES_NUMBER
+    LTEXT           "", IDC_QHINT, 46, 101, 270, 10
+
+    AUTOCHECKBOX    "无损压缩", IDC_LOSSLESS, 46, 116, 120, 10
+    AUTOCHECKBOX    "保留 EXIF 信息（相机、拍摄参数、GPS 等）", IDC_EXIF, 46, 131, 250, 10
+    LTEXT           "", IDC_NOTE, 46, 148, 274, 18
+
+    DEFPUSHBUTTON   "保存", IDOK, 214, 176, 50, 16
+    PUSHBUTTON      "取消", IDCANCEL, 270, 176, 50, 16
+END

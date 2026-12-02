@@ -15,9 +15,11 @@
 
 #include "decode/decoder.h"
 #include "decode/pixel_ops.h"
+#include "encode/encoder.h"
 #include "export.h"
 #include "folder.h"
 #include "print.h"
+#include "save_dialog.h"
 #include "gdi_painter.h"
 #include "shell_ops.h"
 #include "timeline.h"
@@ -37,6 +39,13 @@ constexpr UINT WM_APP_INFO_READY = WM_APP + 6;       // wParam：代次；lParam
 constexpr UINT WM_APP_WALLPAPER_READY = WM_APP + 7;  // lParam：std::wstring*（壁纸 JPEG 路径，失败为空）
 constexpr UINT WM_APP_PRINT_READY = WM_APP + 8;      // lParam：std::wstring*（要打印的文件，失败为空）
 constexpr UINT WM_APP_OPEN_RESULT = WM_APP + 9;      // wParam：代次；lParam：OpenResult*（拖放打开的解码结果）
+constexpr UINT WM_APP_SAVE_DONE = WM_APP + 10;       // lParam：SaveResult*
+
+struct SaveResult {
+    std::wstring path;
+    bool ok = false;
+    std::wstring error;
+};
 constexpr UINT_PTR kErrorBarTimer = 5;
 constexpr UINT kErrorBarMs = 8000;  // 错误信息条自动消失的时间
 
@@ -64,6 +73,7 @@ enum Command : WORD {
     kCmdFitActual,
     kCmdFullscreen,
     kCmdDelete,
+    kCmdSaveAs,
 };
 
 std::wstring FileNameOf(const std::wstring& path) {
@@ -686,6 +696,7 @@ void MainWindow::ShowContextMenu(POINT screenPt) {
     AppendMenuW(menu, state(true, fullscreen_), kCmdFullscreen, L"全屏\tF");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, state(hasImage), kCmdCopy, L"复制\tCtrl+C");
+    AppendMenuW(menu, state(hasImage), kCmdSaveAs, L"另存为…\tCtrl+S");
     AppendMenuW(menu, state(hasImage), kCmdPrint, L"打印…\tCtrl+P");
     AppendMenuW(menu, state(!path_.empty(), infoVisible_), kCmdInfo, L"图片信息\tI");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -873,6 +884,58 @@ void MainWindow::PrintCurrent() {
     }).detach();
 }
 
+void MainWindow::SaveAs() {
+    if (loading_ || path_.empty() || !shown_) return;
+    SaveDialogInput input;
+    input.sourcePath = path_;
+    input.sourceFormat = format_;
+    input.width = shownWidth_;
+    input.height = shownHeight_;
+    input.hasAlpha = shown_->hasAlpha;
+    SaveRequest request;
+    if (!ShowSaveDialog(hwnd_, input, request)) return;
+
+    ShowToast(L"正在保存…");
+    // 缩放、编码（AVIF 大图要几秒）放到后台线程
+    std::thread([hwnd = hwnd_, request, image = CurrentFrameImage(), source = path_, vector = vector_] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        auto result = std::make_unique<SaveResult>();
+        result->path = request.path;
+        std::unique_ptr<ImageDecoder> decoder;
+        if (vector || request.keepExif) decoder = ImageDecoder::Open(source, result->error);
+
+        Image rendered;
+        std::shared_ptr<const Image> pixels;
+        if (vector && decoder && decoder->RenderVector(request.width, request.height, rendered, result->error)) {
+            pixels = std::make_shared<const Image>(std::move(rendered));  // SVG：按目标尺寸重新栅格化
+        } else if (auto oriented = OrientedCopy(image)) {
+            if (oriented->width == request.width && oriented->height == request.height) {
+                pixels = oriented;
+            } else {
+                auto resized = std::make_shared<Image>();
+                if (ResizeImage(*oriented, request.width, request.height, *resized)) pixels = resized;
+            }
+        }
+        if (!pixels) {
+            result->error = L"内存不足";
+        } else {
+            EncodeOptions options;
+            options.format = request.format;
+            options.quality = request.quality;
+            options.pngLevel = request.pngLevel;
+            options.lossless = request.lossless;
+            if (request.keepExif && decoder) {
+                options.exif = decoder->RawExif();
+                ResetExifOrientation(options.exif);  // 像素已转正
+            }
+            result->error.clear();
+            result->ok = EncodeToFile(*pixels, options, request.path, result->error);
+        }
+        if (PostMessageW(hwnd, WM_APP_SAVE_DONE, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+        CoUninitialize();
+    }).detach();
+}
+
 void MainWindow::RenderGpu() {
     renderer_.Render(CurrentPlacement());
 }
@@ -1003,6 +1066,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 case kCmdNext: Navigate(1); return 0;
                 case kCmdFullscreen: ToggleFullscreen(); return 0;
                 case kCmdDelete: DeleteCurrent(); return 0;
+                case kCmdSaveAs: SaveAs(); return 0;
                 case kCmdZoomIn:
                 case kCmdZoomOut:
                 case kCmdFitActual: {
@@ -1024,6 +1088,7 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 switch (wp) {
                     case 'C': CopyToClipboard(); return 0;
                     case 'P': PrintCurrent(); return 0;
+                    case 'S': SaveAs(); return 0;
                 }
                 break;
             }
@@ -1158,6 +1223,25 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
+        }
+        case WM_APP_SAVE_DONE: {
+            std::unique_ptr<SaveResult> result(reinterpret_cast<SaveResult*>(lp));
+            if (!result->ok) {
+                ShowErrorBar(L"保存失败：" + result->error);
+                return 0;
+            }
+            ShowToast(L"已保存“" + FileNameOf(result->path) + L"”");
+            if (_wcsicmp(result->path.c_str(), path_.c_str()) == 0 && cache_ && !files_.empty()) {
+                cache_->Remove(path_);  // 覆盖了正在查看的图片：重新读取
+                ShowCurrent();
+            }
+            // 保存到当前文件夹时刷新列表，新文件可以直接浏览到
+            if (!path_.empty() && cache_ &&
+                _wcsicmp(result->path.substr(0, result->path.find_last_of(L"\\/")).c_str(),
+                         path_.substr(0, path_.find_last_of(L"\\/")).c_str()) == 0) {
+                ListFolderAsync(path_);
+            }
+            return 0;
         }
         case WM_APP_OPEN_RESULT: {
             std::unique_ptr<OpenResult> result(reinterpret_cast<OpenResult*>(lp));
