@@ -21,7 +21,9 @@ namespace {
 
 struct Options {
     std::wstring file;
-    std::wstring benchLog;
+    std::wstring benchLog;     // --bench <log>：启动计时
+    std::wstring navBenchLog;  // --bench-nav <log> [--bench-nav-interval <ms>]：切换图片计时
+    UINT navBenchInterval = 400;
 };
 
 Options ParseCommandLine() {
@@ -32,6 +34,10 @@ Options ParseCommandLine() {
         std::wstring arg = argv[i];
         if (arg == L"--bench" && i + 1 < argc) {
             opt.benchLog = argv[++i];
+        } else if (arg == L"--bench-nav" && i + 1 < argc) {
+            opt.navBenchLog = argv[++i];
+        } else if (arg == L"--bench-nav-interval" && i + 1 < argc) {
+            opt.navBenchInterval = UINT(_wtoi(argv[++i]));
         } else if (opt.file.empty()) {
             opt.file = arg;
         }
@@ -46,9 +52,6 @@ Options ParseCommandLine() {
     return opt;
 }
 
-// D3D11 特性级别 11 的最大纹理边长
-constexpr uint32_t kMaxTextureDim = 16384;
-
 // 启动时第一张图的解码结果，在解码线程和主线程之间传递。
 struct StartupDecode {
     std::mutex mutex;
@@ -61,9 +64,9 @@ struct StartupDecode {
     Image preview;
     Image full;
 
-    void Wait(bool StartupDecode::*flag) {
+    void WaitPreview() {
         std::unique_lock lock(mutex);
-        cv.wait(lock, [&] { return this->*flag; });
+        cv.wait(lock, [this] { return previewDone; });
     }
 };
 
@@ -140,11 +143,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     // 以最大化方式启动时 ShowWindow 会改变尺寸，预览图会被拉伸，影响不大
     clientSize.set_value(window.ClientSize());
     window.SetBenchLog(opt.benchLog);
+    window.SetNavBenchLog(opt.navBenchLog, opt.navBenchInterval);
     window.ShowCloaked(showCommand);
 
     // 第一阶段：GDI 显示预览图
     if (decodeThread.joinable()) {
-        decode.Wait(&StartupDecode::previewDone);
+        decode.WaitPreview();
         std::lock_guard lock(decode.mutex);
         window.SetDocument(opt.file, decode.width, decode.height, decode.error);
         window.SetPreview(std::move(decode.preview));
@@ -152,25 +156,34 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     }
     window.Reveal();
 
-    // 第二阶段：完整图 + GPU 就绪后切换到 Direct2D
-    if (decodeThread.joinable()) {
-        decodeThread.join();
+    // 第二阶段：完整图 + GPU 都就绪后切换到 Direct2D。
+    // 主线程不阻塞等待，立即进入消息循环，窗口从第一帧起就能响应。
+    window.SetStartupContinuation([&] {
         if (decode.full) {
             window.SetDocument(opt.file, decode.width, decode.height, decode.error);
             window.SetImage(std::move(decode.full));
         }
-    }
-    gpuThread.join();
-    if (!window.InitGpu(std::move(device))) {
-        MessageBoxW(nullptr, L"无法初始化图形设备。", L"picv", MB_ICONERROR);
-        return 1;
-    }
+        if (!window.InitGpu(std::move(device))) {
+            MessageBoxW(nullptr, L"无法初始化图形设备。", L"picv", MB_ICONERROR);
+            PostQuitMessage(1);
+            return;
+        }
+        window.StartBrowsing();
+    });
+    std::thread waiter([&] {
+        if (decodeThread.joinable()) decodeThread.join();
+        gpuThread.join();
+        window.NotifyStartupReady();
+    });
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    CoUninitialize();
-    return 0;
+    waiter.join();
+    // 没有需要保存的状态。正常返回会触发显卡驱动等 DLL 的卸载清理，
+    // 进程要多停留约 2 秒；直接结束进程即可。
+    TerminateProcess(GetCurrentProcess(), UINT(msg.wParam));
+    return int(msg.wParam);
 }

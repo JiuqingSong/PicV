@@ -1,9 +1,13 @@
 #pragma once
 #include <windows.h>
 
+#include <functional>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "image.h"
+#include "image_cache.h"
 #include "layout.h"
 #include "renderer.h"
 
@@ -11,14 +15,17 @@ namespace picv {
 
 // 启动分两步：
 //   1. GPU 未就绪时用 GDI 画第一帧（可以是按窗口大小缩小的预览图）并显示窗口；
-//   2. GPU 设备就绪后（InitGpu）切换为 Direct2D 渲染完整图片。
+//   2. GPU 设备就绪后（InitGpu）切换为 Direct2D 渲染完整图片，然后开始浏览目录（StartBrowsing）。
 class MainWindow {
 public:
+    MainWindow();
+    ~MainWindow();
+
     // 创建隐藏（cloak）的窗口。
     bool Create(HINSTANCE instance);
     SIZE ClientSize() const;
 
-    // 当前文件信息；width/height 为原图尺寸。
+    // 启动时的第一张图：width/height 为原图尺寸。
     void SetDocument(std::wstring path, uint32_t width, uint32_t height, std::wstring error);
     void SetPreview(Image preview);
     void SetImage(Image image);
@@ -29,9 +36,21 @@ public:
     void Reveal();
     // 切换到 GPU 渲染；device 可为空（内部创建）。
     bool InitGpu(Microsoft::WRL::ComPtr<ID3D11Device> device);
+    // 后台枚举当前目录，之后可以切换图片并开始预读。
+    void StartBrowsing();
 
-    // 基准测试模式：画面切到 GPU 后把计时写入 logPath 并退出。
+    // 第一帧显示后主线程立即进入消息循环；后台准备好（GPU + 完整解码）后，
+    // 任意线程调用 NotifyStartupReady，主线程随即执行 continuation。
+    void SetStartupContinuation(std::function<void()> fn) { startupContinuation_ = std::move(fn); }
+    void NotifyStartupReady();
+
+    // 基准测试：启动计时，画面切到 GPU 后写入日志并退出。
     void SetBenchLog(std::wstring logPath) { benchLog_ = std::move(logPath); }
+    // 基准测试：自动连续切换图片，记录每次切换耗时，写入日志并退出。
+    void SetNavBenchLog(std::wstring logPath, UINT intervalMs) {
+        navBenchLog_ = std::move(logPath);
+        navBenchInterval_ = intervalMs;
+    }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -42,18 +61,53 @@ private:
     Placement CurrentPlacement() const;
     void WriteBenchLog();
 
+    void OnFolderListed(std::vector<std::wstring> files);
+    void OnImageDecoded();
+    void OnMouseWheel(int delta);
+    void Navigate(int delta);
+    void ShowCurrent();
+    void Display(const DecodedImage& decoded);
+    void UpdateWanted();
+    void PreloadNextToGpu();
+    void DeleteCurrent();
+    void NavBenchStep();
+
     HWND hwnd_ = nullptr;
     Renderer renderer_;
     bool gpuReady_ = false;
+    std::function<void()> startupContinuation_;
 
+    // 当前文件（可能还在解码中）
     std::wstring path_;
     std::wstring error_;
-    uint32_t width_ = 0;   // 原图尺寸
-    uint32_t height_ = 0;
-    Image preview_;        // GPU 就绪前用于 GDI 绘制，之后释放
-    Image image_;
+    bool loading_ = false;
 
+    // 正在显示的图片（解码完成前继续显示上一张，避免黑屏）
+    std::shared_ptr<const Image> shown_;
+    uint32_t shownWidth_ = 0;  // 原图尺寸，用于布局
+    uint32_t shownHeight_ = 0;
+    Image preview_;  // GPU 就绪前用于 GDI 绘制，之后释放
+
+    // 目录浏览
+    std::vector<std::wstring> files_;
+    size_t index_ = 0;
+    int direction_ = 1;
+    std::unique_ptr<ImageCache> cache_;
+
+    // 滚轮（触摸板）
+    int wheelAccum_ = 0;
+    ULONGLONG lastWheelTick_ = 0;
+    ULONGLONG wheelCooldownUntil_ = 0;
+
+    // 基准测试
     std::wstring benchLog_;
+    std::wstring navBenchLog_;
+    UINT navBenchInterval_ = 400;
+    LARGE_INTEGER navStart_{};
+    bool navPending_ = false;
+    bool navHit_ = false;
+    std::wstring navReport_;
+    int navSteps_ = 0;
 };
 
 }  // namespace picv

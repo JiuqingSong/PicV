@@ -95,13 +95,12 @@ bool Renderer::CreateDevice() {
         DiscardDevice();
         return false;
     }
-    UploadImage();
     return true;
 }
 
 void Renderer::DiscardDevice() {
     if (dc_) dc_->SetTarget(nullptr);
-    bitmap_.Reset();
+    gpuCache_.clear();
     checker_.Reset();
     target_.Reset();
     dc_.Reset();
@@ -141,19 +140,37 @@ void Renderer::SetDpi(UINT dpi) {
     }
 }
 
-void Renderer::SetImage(const Image* image) {
-    image_ = image;
-    UploadImage();
+void Renderer::SetImage(std::shared_ptr<const Image> image) {
+    image_ = std::move(image);
 }
 
-void Renderer::UploadImage() {
-    bitmap_.Reset();
-    if (!dc_ || !image_ || !*image_) return;
+void Renderer::Preload(const std::shared_ptr<const Image>& image) {
+    if (!dc_) return;
+    GetBitmap(image);
+    // 保持当前图片在缓存最前面
+    if (image_) GetBitmap(image_);
+}
+
+ID2D1Bitmap1* Renderer::GetBitmap(const std::shared_ptr<const Image>& image) {
+    constexpr size_t kGpuCacheSize = 3;  // 当前 + 前后各一张
+    if (!dc_ || !image || !*image) return nullptr;
+    for (size_t i = 0; i < gpuCache_.size(); ++i) {
+        if (gpuCache_[i].image == image) {
+            std::rotate(gpuCache_.begin(), gpuCache_.begin() + i, gpuCache_.begin() + i + 1);
+            return gpuCache_.front().bitmap.Get();
+        }
+    }
     const auto props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_NONE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    dc_->CreateBitmap(D2D1::SizeU(image_->width, image_->height), image_->pixels.get(),
-                      image_->stride, props, &bitmap_);
+    ComPtr<ID2D1Bitmap1> bitmap;
+    if (FAILED(dc_->CreateBitmap(D2D1::SizeU(image->width, image->height), image->pixels.get(),
+                                 image->stride, props, &bitmap))) {
+        return nullptr;
+    }
+    gpuCache_.insert(gpuCache_.begin(), {image, bitmap});
+    if (gpuCache_.size() > kGpuCacheSize) gpuCache_.pop_back();
+    return bitmap.Get();
 }
 
 void Renderer::Render(const Placement& place) {
@@ -163,7 +180,8 @@ void Renderer::Render(const Placement& place) {
     dc_->BeginDraw();
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     dc_->Clear(ToColorF(kBackground));
-    if (bitmap_ && place.w > 0) {
+    ID2D1Bitmap1* bitmap = place.w > 0 ? GetBitmap(image_) : nullptr;
+    if (bitmap) {
         const D2D1_RECT_F dest = D2D1::RectF(place.x, place.y, place.x + place.w, place.y + place.h);
         if (image_->hasAlpha) dc_->FillRectangle(dest, checker_.Get());
         // 相对于位图的缩放比例（位图可能因超大而被预先缩小过）
@@ -176,7 +194,7 @@ void Renderer::Render(const Placement& place) {
         } else {
             mode = D2D1_INTERPOLATION_MODE_LINEAR;
         }
-        dc_->DrawBitmap(bitmap_.Get(), dest, 1.f, mode, nullptr, nullptr);
+        dc_->DrawBitmap(bitmap, dest, 1.f, mode, nullptr, nullptr);
     }
     HRESULT hr = dc_->EndDraw();
     if (SUCCEEDED(hr)) hr = swapChain_->Present(1, 0);

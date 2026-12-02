@@ -5,6 +5,9 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <memory>
+#include <vector>
+
 #include "image.h"
 #include "layout.h"
 
@@ -20,8 +23,10 @@ public:
     bool Init(HWND hwnd, Microsoft::WRL::ComPtr<ID3D11Device> device);
     void Resize();
     void SetDpi(UINT dpi);
-    // image 在下一次 SetImage 之前必须保持有效（设备丢失时要重新上传）。nullptr 表示清空。
-    void SetImage(const Image* image);
+    // 设置要显示的图片；nullptr 表示清空。
+    void SetImage(std::shared_ptr<const Image> image);
+    // 提前上传到显存（例如下一张），切换时省去上传时间。
+    void Preload(const std::shared_ptr<const Image>& image);
     // place：整张图在客户区中的位置；place.w 为 0 表示没有图片。
     void Render(const Placement& place);
 
@@ -29,14 +34,21 @@ private:
     bool CreateDevice();
     void DiscardDevice();
     bool CreateTarget();
-    void UploadImage();
+    ID2D1Bitmap1* GetBitmap(const std::shared_ptr<const Image>& image);
 
     template <class T>
     using ComPtr = Microsoft::WRL::ComPtr<T>;
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
-    const Image* image_ = nullptr;
+    std::shared_ptr<const Image> image_;
+
+    // 显存中的位图缓存（最近使用的在前）
+    struct GpuBitmap {
+        std::shared_ptr<const Image> image;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+    };
+    std::vector<GpuBitmap> gpuCache_;
 
     ComPtr<ID2D1Factory1> factory_;
     ComPtr<ID3D11Device> d3d_;
@@ -44,7 +56,6 @@ private:
     ComPtr<ID2D1Device> d2dDevice_;
     ComPtr<ID2D1DeviceContext> dc_;
     ComPtr<ID2D1Bitmap1> target_;
-    ComPtr<ID2D1Bitmap1> bitmap_;
     ComPtr<ID2D1BitmapBrush1> checker_;
 };
 
