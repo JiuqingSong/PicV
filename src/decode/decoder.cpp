@@ -79,6 +79,12 @@ ImageFormat DetectBmff(const uint8_t* d, size_t n) {
 }
 
 ImageFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& path) {
+    // RAW 大多是 TIFF 结构（或 ISO BMFF 等），只能靠扩展名区分，所以最先判断
+    if (ExtensionIs(path, {L"dng", L"cr2", L"cr3", L"crw", L"nef", L"nrw", L"arw", L"srf", L"sr2", L"orf", L"rw2",
+                           L"raf", L"pef", L"srw", L"rwl", L"x3f", L"3fr", L"erf", L"kdc", L"dcr", L"mrw", L"mos",
+                           L"iiq", L"mef"})) {
+        return ImageFormat::Raw;
+    }
     if (Starts(d, n, "\xFF\xD8\xFF", 3)) return ImageFormat::Jpeg;
     if (Starts(d, n, "\x89PNG\r\n\x1A\n", 8)) return ImageFormat::Png;
     if (Starts(d, n, "GIF8", 4)) return ImageFormat::Gif;
@@ -108,6 +114,9 @@ std::unique_ptr<ImageDecoder> CreateDecoder(ImageFormat format) {
         case ImageFormat::Avif: return NewAvifDecoder();
         case ImageFormat::Heif: return NewHeifDecoder();
         case ImageFormat::Jxl:  return NewJxlDecoder();
+        case ImageFormat::Raw:  return NewRawDecoder();
+        case ImageFormat::Psd:  return NewPsdDecoder();
+        case ImageFormat::Svg:  return NewSvgDecoder();
         default:                return NewWicDecoder();
     }
 }
@@ -132,6 +141,11 @@ void PrepareForDisplay(Image& image, const std::vector<uint8_t>& icc, uint16_t c
 std::unique_ptr<ImageDecoder> ImageDecoder::Open(const std::wstring& path, std::wstring& error) {
     auto file = std::make_shared<FileBytes>();
     if (!ReadWholeFile(path, *file, error)) return nullptr;
+    return OpenBytes(std::move(file), path, error);
+}
+
+std::unique_ptr<ImageDecoder> ImageDecoder::OpenBytes(std::shared_ptr<FileBytes> file, const std::wstring& path,
+                                                      std::wstring& error) {
     const ImageFormat format = DetectFormat(file->data.get(), file->size, path);
     std::unique_ptr<ImageDecoder> decoder = CreateDecoder(format);
     decoder->path_ = path;

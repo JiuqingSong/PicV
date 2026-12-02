@@ -58,16 +58,20 @@ void PrepareForDisplay(Image& image, const std::vector<uint8_t>& icc, uint16_t c
 class ImageDecoder {
 public:
     static std::unique_ptr<ImageDecoder> Open(const std::wstring& path, std::wstring& error);
+    // 从内存打开（如 RAW 内嵌的 JPEG 预览）。name 只用来看扩展名。
+    static std::unique_ptr<ImageDecoder> OpenBytes(std::shared_ptr<FileBytes> bytes, const std::wstring& name,
+                                                   std::wstring& error);
     virtual ~ImageDecoder() = default;
 
     const ImageInfo& Info() const { return info_; }
+    uint8_t Orientation() const { return orientation_; }
     // 能否快速解码出缩小到 1/2 及以下的图（如 JPEG 的 DCT 缩放），决定启动时是否先出预览图。
     virtual bool HasFastScaledDecode() const { return false; }
 
     // 解码第一帧：已做颜色管理、预乘 alpha，等比缩小到能放进 boxW×boxH（转正后的方向；
     // 0 表示不限）且不超过 kMaxTextureDim。像素未转正，方向记在 Image::orientation。
     // fastResize：缩小时用快速滤镜（启动预览图用）。
-    bool Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring& error, bool fastResize = false);
+    virtual bool Decode(uint32_t boxW, uint32_t boxH, Image& out, std::wstring& error, bool fastResize = false);
 
     // 动画：返回逐帧解码器（独立于本对象，可在其他线程使用）；不是动画或不支持时返回空。
     virtual std::unique_ptr<AnimationDecoder> OpenAnimation() { return nullptr; }

@@ -30,6 +30,9 @@ find_package(WebP CONFIG REQUIRED)
 find_package(libavif CONFIG REQUIRED)
 find_package(libheif CONFIG REQUIRED)
 find_package(lcms2 CONFIG REQUIRED)
+find_package(libraw CONFIG REQUIRED)
+find_package(lunasvg CONFIG REQUIRED)
+find_package(ZLIB REQUIRED)
 # libjxl 只提供 pkg-config，直接找库文件
 foreach(lib jxl jxl_threads jxl_cms hwy brotlidec brotlienc brotlicommon)
     find_library(PICV_LIB_${lib} NAMES ${lib} REQUIRED)
@@ -60,6 +63,9 @@ add_executable(picv WIN32
     src/decode/decode_avif.cpp
     src/decode/decode_heif.cpp
     src/decode/decode_jxl.cpp
+    src/decode/decode_raw.cpp
+    src/decode/decode_psd.cpp
+    src/decode/decode_svg.cpp
     src/decode/decode_wic.cpp
     src/picv.manifest
 )
@@ -77,4 +83,7 @@ target_link_libraries(picv PRIVATE
     heif
     ${PICV_JXL_LIBS}
     lcms2::lcms2
+    libraw::raw_r
+    lunasvg::lunasvg
+    ZLIB::ZLIB
 )
