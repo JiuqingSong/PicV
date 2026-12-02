@@ -19,6 +19,7 @@
 #include "export.h"
 #include "folder.h"
 #include "print.h"
+#include "register.h"
 #include "resource.h"
 #include "save_dialog.h"
 #include "gdi_painter.h"
@@ -75,6 +76,9 @@ enum Command : WORD {
     kCmdFullscreen,
     kCmdDelete,
     kCmdSaveAs,
+    kCmdRegister,
+    kCmdUnregister,
+    kCmdRegisteredInfo,  // 子菜单中显示注册状态的灰色说明行
 };
 
 std::wstring FileNameOf(const std::wstring& path) {
@@ -712,6 +716,28 @@ void MainWindow::ShowContextMenu(POINT screenPt) {
     AppendMenuW(menu, state(wallpaper_.CanUndo()), kCmdUndoWallpaper, L"撤消设为桌面");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, state(!files_.empty()), kCmdDelete, L"删除（移到回收站）\tDelete");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // 文件关联：显示当前注册状态，可注册（或更新为当前位置）/ 取消注册
+    HMENU assoc = CreatePopupMenu();
+    const std::wstring registered = RegisteredExePath();
+    wchar_t self[MAX_PATH * 4];
+    GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+    std::wstring status;
+    if (registered.empty()) {
+        status = L"当前：未注册";
+    } else if (_wcsicmp(registered.c_str(), self) == 0) {
+        status = L"当前：已注册（" + registered + L"）";
+    } else {
+        status = L"当前：已注册的是另一个位置（" + registered + L"）";
+    }
+    AppendMenuW(assoc, MF_STRING | MF_GRAYED, kCmdRegisteredInfo, status.c_str());
+    AppendMenuW(assoc, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(assoc, state(true), kCmdRegister,
+                registered.empty() || _wcsicmp(registered.c_str(), self) == 0
+                    ? L"注册为默认看图程序…"
+                    : L"改为注册当前这个 picv…");
+    AppendMenuW(assoc, state(!registered.empty()), kCmdUnregister, L"取消注册");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(assoc), L"文件关联");
     // 用键盘菜单键打开时（坐标为 -1,-1）显示在窗口中心
     if (screenPt.x == -1 && screenPt.y == -1) {
         const SIZE cs = ClientSize();
@@ -1075,6 +1101,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 case kCmdFullscreen: ToggleFullscreen(); return 0;
                 case kCmdDelete: DeleteCurrent(); return 0;
                 case kCmdSaveAs: SaveAs(); return 0;
+                case kCmdRegister: RegisterFileAssociations(false, false, hwnd_); return 0;
+                case kCmdUnregister: RegisterFileAssociations(true, false, hwnd_); return 0;
                 case kCmdZoomIn:
                 case kCmdZoomOut:
                 case kCmdFitActual: {

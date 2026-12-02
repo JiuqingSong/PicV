@@ -382,6 +382,7 @@ M2 改用 libjpeg-turbo 的 DCT 缩小解码出预览图后，JPEG 的首帧时�
 - `picv --register`：只写 HKCU（不需要管理员权限）：ProgID `picv.Image`（打开命令、图标）、`Applications\picv.exe`、
   `Software\picv\Capabilities`（49 种扩展名）、`RegisteredApplications`，以及各扩展名的 `OpenWithProgids` 候选
   （不改变当前默认程序）。随后提示并打开"设置 → 默认应用 → picv"，用户点一次"设为默认值"。
+- 右键菜单"文件关联"子菜单：显示当前注册状态（未注册 / 已注册及其 exe 路径 / 已注册的是另一个位置），可注册（或更新为当前位置）、取消注册，与命令行等价。
 - `picv --unregister`：删除上述全部项。`--quiet`：不弹提示、不打开设置页（测试用）。已实测注册后各项正确、注销后完全清除。
 - 程序图标：`tools/make_icon.ps1` 生成 `src/picv.ico`（16–256 像素；256 为 PNG 条目，其余为 32 位 DIB 条目）。
 - 预读内存上限：1 GB 与物理内存的 1/4 取较小者，至少 256 MB。

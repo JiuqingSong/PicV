@@ -17,8 +17,8 @@ build.bat debug
 ## 安装
 
 1. 把 `build\release\picv.exe` 复制到一个固定的位置（例如 `D:\Tools\picv\picv.exe`）。它是单个 exe，不需要其他文件。
-2. 运行 `picv.exe --register`，在随后打开的"默认应用 → picv"页面中点击"设为默认值"。
-3. 以后双击图片即用 picv 打开。移动了 exe 需要重新运行 `--register`；`--unregister` 取消关联。
+2. 运行 `picv.exe --register`（或在 picv 的右键菜单"文件关联 → 注册为默认看图程序…"），在随后打开的"默认应用 → picv"页面中点击"设为默认值"。
+3. 以后双击图片即用 picv 打开。移动了 exe 需要重新注册（右键菜单会提示"已注册的是另一个位置"）；`--unregister` 或菜单中的"取消注册"取消关联。
 
 ## 操作
 
@@ -35,6 +35,7 @@ build.bat debug
 | 打印 | Ctrl+P |
 | 图片信息（EXIF） | I |
 | 设为桌面 / 撤消 | 右键菜单 |
+| 注册 / 取消文件关联 | 右键菜单 → 文件关联 |
 | 打开文件 | 拖进窗口 |
 
 右键菜单里列出了全部操作和对应的快捷键。

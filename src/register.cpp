@@ -67,27 +67,44 @@ void Unregister() {
 
 }  // namespace
 
-int RegisterFileAssociations(bool unregister, bool quiet) {
+std::wstring RegisteredExePath() {
+    wchar_t buf[MAX_PATH * 4];
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, (std::wstring(kProgIdKey) + L"\\shell\\open\\command").c_str(), nullptr,
+                     RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS) {
+        return {};
+    }
+    // 命令形如 "C:\...\picv.exe" "%1"：取第一对引号中的路径
+    const std::wstring cmd = buf;
+    if (cmd.size() > 1 && cmd[0] == L'"') {
+        const size_t end = cmd.find(L'"', 1);
+        if (end != std::wstring::npos) return cmd.substr(1, end - 1);
+    }
+    return cmd;
+}
+
+int RegisterFileAssociations(bool unregister, bool quiet, HWND owner) {
     wchar_t exe[MAX_PATH * 4];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
     if (unregister) {
         Unregister();
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-        if (!quiet) MessageBoxW(nullptr, L"已取消 picv 的文件关联。", kAppName, MB_ICONINFORMATION);
+        if (!quiet) MessageBoxW(owner, L"已取消 picv 的文件关联。", kAppName, MB_ICONINFORMATION);
         return 0;
     }
     const bool ok = Register(exe);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     if (quiet) return ok ? 0 : 1;
     if (!ok) {
-        MessageBoxW(nullptr, L"写入注册表失败。", kAppName, MB_ICONERROR);
+        MessageBoxW(owner, L"写入注册表失败。", kAppName, MB_ICONERROR);
         return 1;
     }
     const std::wstring msg = L"已注册 picv（" + std::to_wstring(SupportedExtensions().size()) +
                              L" 种扩展名）。\n\n点击“确定”后会打开 Windows 设置中的“默认应用 → picv”页面，"
                              L"请点击页面顶部的“设为默认值”。之后双击图片就会用 picv 打开。\n\n"
-                             L"注意：以后如果移动了 picv.exe，需要重新运行 picv --register。";
-    MessageBoxW(nullptr, msg.c_str(), kAppName, MB_ICONINFORMATION);
+                             L"注意：以后如果移动了 picv.exe，需要重新注册（右键菜单“文件关联”，"
+                             L"或运行 picv --register）。";
+    MessageBoxW(owner, msg.c_str(), kAppName, MB_ICONINFORMATION);
     ShellExecuteW(nullptr, L"open", L"ms-settings:defaultapps?registeredAppUser=picv", nullptr, nullptr, SW_SHOWNORMAL);
     return 0;
 }
