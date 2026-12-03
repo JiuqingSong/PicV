@@ -64,6 +64,8 @@ private:
     void UpdateTitle();
     Placement CurrentPlacement() const;
     void WriteBenchLog();
+    void RestoreWindowPlacement();
+    void SaveWindowPlacement();
 
     void OnFolderListed(std::vector<std::wstring> files);
     void OnImageDecoded();
@@ -112,6 +114,7 @@ private:
     void ShowAbout();
 
     HWND hwnd_ = nullptr;
+    bool restoreMaximized_ = false;
     Renderer renderer_;
     bool gpuReady_ = false;
     std::function<void()> startupContinuation_;

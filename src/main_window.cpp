@@ -8,6 +8,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,8 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"picv.MainWindow";
 constexpr wchar_t kAppName[] = L"picv";
+constexpr wchar_t kSettingsKey[] = L"Software\\picv";
+constexpr wchar_t kPlacementValue[] = L"WindowPlacement";
 constexpr wchar_t kGithubUrl[] = L"https://github.com/JiuqingSong/PicV";
 #define PICV_WIDEN2(s) L##s
 #define PICV_WIDEN(s) PICV_WIDEN2(s)
@@ -173,6 +176,12 @@ void SetCloaked(HWND hwnd, bool cloaked) {
     DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value, sizeof(value));
 }
 
+void LogPlacementError(const wchar_t* operation, DWORD error) {
+    wchar_t text[160];
+    swprintf_s(text, L"picv: %s failed (error %lu).\n", operation, error);
+    OutputDebugStringW(text);
+}
+
 double MsSince(const LARGE_INTEGER& start) {
     LARGE_INTEGER now, freq;
     QueryPerformanceCounter(&now);
@@ -218,9 +227,61 @@ bool MainWindow::Create(HINSTANCE instance) {
                             nullptr, instance, this);
     if (!hwnd_) return false;
     SetCloaked(hwnd_, true);
+    RestoreWindowPlacement();
     DragAcceptFiles(hwnd_, TRUE);  // 拖放打开文件
     timeline::Mark(L"窗口已创建");
     return true;
+}
+
+void MainWindow::RestoreWindowPlacement() {
+    WINDOWPLACEMENT placement{};
+    DWORD size = sizeof(placement);
+    const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kPlacementValue,
+                                        RRF_RT_REG_BINARY, nullptr, &placement, &size);
+    if (status == ERROR_FILE_NOT_FOUND) return;
+    if (status != ERROR_SUCCESS) {
+        LogPlacementError(L"Read window placement", status);
+        return;
+    }
+    const RECT& r = placement.rcNormalPosition;
+    const int64_t width = int64_t(r.right) - r.left;
+    const int64_t height = int64_t(r.bottom) - r.top;
+    if (size != sizeof(placement) || placement.length != sizeof(placement) ||
+        width <= 0 || height <= 0 || width > INT_MAX || height > INT_MAX ||
+        (placement.showCmd != SW_SHOWNORMAL && placement.showCmd != SW_SHOWMAXIMIZED)) {
+        LogPlacementError(L"Validate window placement", ERROR_INVALID_DATA);
+        return;
+    }
+    const bool maximized = placement.showCmd == SW_SHOWMAXIMIZED;
+    placement.flags = 0;
+    placement.ptMinPosition = {-1, -1};
+    placement.ptMaxPosition = {-1, -1};
+    // Keep startup hidden; SetWindowPlacement also brings off-screen windows back onto a monitor.
+    placement.showCmd = SW_HIDE;
+    if (!SetWindowPlacement(hwnd_, &placement)) {
+        LogPlacementError(L"Restore window placement", GetLastError());
+        return;
+    }
+    restoreMaximized_ = maximized;
+}
+
+void MainWindow::SaveWindowPlacement() {
+    if (!benchLog_.empty() || !navBenchLog_.empty()) return;
+    WINDOWPLACEMENT placement{sizeof(placement)};
+    if (fullscreen_) {
+        placement = savedPlacement_;
+    } else if (!GetWindowPlacement(hwnd_, &placement)) {
+        LogPlacementError(L"Get window placement", GetLastError());
+        return;
+    }
+    const bool maximized = placement.showCmd == SW_SHOWMAXIMIZED ||
+        ((placement.showCmd == SW_SHOWMINIMIZED || placement.showCmd == SW_MINIMIZE ||
+          placement.showCmd == SW_SHOWMINNOACTIVE) && (placement.flags & WPF_RESTORETOMAXIMIZED));
+    placement.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+    placement.flags = 0;
+    const LSTATUS status = RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, kPlacementValue,
+                                          REG_BINARY, &placement, sizeof(placement));
+    if (status != ERROR_SUCCESS) LogPlacementError(L"Save window placement", status);
 }
 
 SIZE MainWindow::ClientSize() const {
@@ -260,7 +321,9 @@ void MainWindow::SetImage(Image image) {
 }
 
 void MainWindow::ShowCloaked(int showCommand) {
-    ShowWindow(hwnd_, showCommand);
+    ShowWindow(hwnd_, restoreMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
+    // STARTUPINFO can override the first ShowWindow command.
+    if (restoreMaximized_ && !IsZoomed(hwnd_) && !IsIconic(hwnd_)) ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
     timeline::Mark(L"ShowWindow（仍隐藏）");
 }
 
@@ -1356,6 +1419,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROYCLIPBOARD:
             clipboard_.Release();
             return 0;
+        case WM_CLOSE:
+            SaveWindowPlacement();
+            break;
         case WM_DESTROY:
             StopAnimation();
             cache_.reset();  // 先停掉解码线程
