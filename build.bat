@@ -11,9 +11,15 @@ if not defined VSDIR (
     popd & exit /b 1
 )
 set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
+set "_PICV_VCPKG_ROOT=%VCPKG_ROOT%"
 call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || (popd & exit /b 1)
+if defined _PICV_VCPKG_ROOT set "VCPKG_ROOT=%_PICV_VCPKG_ROOT%"
 
-cmake --preset %CONFIG% || (popd & exit /b 1)
+if defined VCPKG_ROOT (
+    cmake --preset %CONFIG% "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" || (popd & exit /b 1)
+) else (
+    cmake --preset %CONFIG% || (popd & exit /b 1)
+)
 cmake --build --preset %CONFIG% || (popd & exit /b 1)
 echo Built: build\%CONFIG%\picv.exe
 popd

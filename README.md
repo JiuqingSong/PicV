@@ -13,6 +13,7 @@ build.bat debug
 ```
 
 第一次编译时 vcpkg 会编译第三方库（约 10 分钟），之后有缓存。
+显式设置的 `VCPKG_ROOT` 会优先于 VS 开发环境自带的路径，并用于更新 CMake 中缓存的 toolchain 路径，可与其它项目共用一份 vcpkg。
 
 ## 安装
 
